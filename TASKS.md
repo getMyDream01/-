@@ -30,7 +30,9 @@
   - [x] 经典书架标题"书架"后加切换图标（GridView），点击 `DeskMode.toDesk()` 切到拟物 3D 桌面，已装机验证可切、无崩溃；3D 桌面保留菜单"回到经典书架"回退。
   - [ ] 上下堆叠切换动画：当前沿用页面淡入+横向滑出；需改成两页上下堆叠过渡（范例无 3D 桌面可对照，按手感定）。
   - [ ] 3D 桌面补一枚对称的切回经典图标（现仅菜单入口）。
-  - [!] **Git 远程建库上传（受阻）**：本机已装好 Git 2.56.1，本地仓库 `E:\dev\NovelDesk` 已 init（main 分支）、写好 `.gitignore`（排除 build/.gradle/dist/apk/log/ref/local.properties）、首次 commit 完成（136 个源码/素材文件）。GitHub 侧：匿名 API 已限流（core remaining=0），且现有凭据是账号密码、非 PAT，无法用 API 自动建库；需要二选一：① 在 GitHub 网页新建空库"烬读"后把 URL 给我，我配 remote 并 push；② 提供有 repo 权限的 Personal Access Token。
+  - [!] **Git 远程推送（受阻，待 PAT）**：本地仓库 `E:\dev\NovelDesk` 已 init（main）、`.gitignore` 已写（排除 build/.gradle/dist/apk/log/ref/local.properties）、2 次 commit（136 个源码/素材文件）。远程空库已配：`origin = https://github.com/getMyDream01/-.git`。
+    - 卡点：`git push` 被拒——`Invalid username or token. Password authentication is not supported for Git operations.` GitHub 已禁止用账号密码做 Git HTTPS 推送，现有 `zxcvbnmLSQ@123` 是网页密码、不是有效 token。
+    - 待办：用户提供有 `repo` 权限的 Personal Access Token（`ghp_...` / `github_pat_...`），拿到后配 remote 凭据并 push main；本机无 gh CLI、无已存凭据、无 token 环境变量。
 
 ## 二、翻页方式对齐范例
 
