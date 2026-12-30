@@ -30,9 +30,8 @@
   - [x] 经典书架标题"书架"后加切换图标（GridView），点击 `DeskMode.toDesk()` 切到拟物 3D 桌面，已装机验证可切、无崩溃；3D 桌面保留菜单"回到经典书架"回退。
   - [ ] 上下堆叠切换动画：当前沿用页面淡入+横向滑出；需改成两页上下堆叠过渡（范例无 3D 桌面可对照，按手感定）。
   - [ ] 3D 桌面补一枚对称的切回经典图标（现仅菜单入口）。
-  - [!] **Git 远程推送（受阻，待 PAT）**：本地仓库 `E:\dev\NovelDesk` 已 init（main）、`.gitignore` 已写（排除 build/.gradle/dist/apk/log/ref/local.properties）、2 次 commit（136 个源码/素材文件）。远程空库已配：`origin = https://github.com/getMyDream01/-.git`。
-    - 卡点：`git push` 被拒——`Invalid username or token. Password authentication is not supported for Git operations.` GitHub 已禁止用账号密码做 Git HTTPS 推送，现有 `zxcvbnmLSQ@123` 是网页密码、不是有效 token。
-    - 待办：用户提供有 `repo` 权限的 Personal Access Token（`ghp_...` / `github_pat_...`），拿到后配 remote 凭据并 push main；本机无 gh CLI、无已存凭据、无 token 环境变量。
+  - [x] **Git 远程推送完成**：本地仓库 `E:\dev\NovelDesk`，main 分支，`.gitignore` 排除 build/.gradle/dist/apk/log/ref/local.properties；远程 `origin = https://github.com/getMyDream01/-.git`，3 次提交、136 个源码/素材文件已全部推送，远程根目录 9 项。
+    - 过程卡点与处理：① 账号密码被拒（GitHub 不支持密码推送），改用 PAT；② GH007 提交邮箱隐私拦截，历史 author/committer 邮箱已改写为 `96046162+getMyDream01@users.noreply.github.com`；③ 本地 git 配置未留存 token，main 跟踪标准 origin 地址。
 
 ## 二、翻页方式对齐范例
 
