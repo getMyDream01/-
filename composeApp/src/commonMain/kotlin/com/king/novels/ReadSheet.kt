@@ -1,8 +1,10 @@
 package com.king.novels
 
+import kotlinx.coroutines.launch
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -11,6 +13,8 @@ import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.systemGestureExclusion
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -32,8 +36,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CropFree
-import androidx.compose.material.icons.outlined.DarkMode
-import androidx.compose.material.icons.outlined.LightMode
 import androidx.compose.material.icons.outlined.RemoveRedEye
 import androidx.compose.material.icons.outlined.Speed
 import androidx.compose.material.icons.outlined.TextFields
@@ -47,10 +49,13 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -60,8 +65,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupProperties
+import androidx.compose.material.icons.filled.Check
 import kotlin.math.roundToInt
 
 /* ────────────────────────────────────────────────────────────────
@@ -271,6 +280,48 @@ private fun MEntry(title: String, p: MdsPalette, value: String = "", onClick: ()
     }
 }
 
+/** 翻页动画可选方式（已并入 iOS / Google 仿真变体，不再单列） */
+private val animModes = listOf("cover", "slide", "flip", "parallax", "scroll", "fade", "none")
+
+/**
+ * 点「翻页动画」行直接从该行位置浮出竖向选项卡（参考 Legado 下拉）：
+ * 每项一行，当前项打勾；点浮层外面即关闭，不再进二级页。
+ */
+@Composable
+private fun MAnimMenu(p: MdsPalette, current: String, onDismiss: () -> Unit, onPick: (String) -> Unit) {
+    val density = LocalDensity.current
+    Popup(
+        // 贴锚点行上方向上展开：底边对齐父行底部，再留 8dp 缝
+        alignment = Alignment.BottomStart,
+        offset = IntOffset(0, -with(density) { 8.dp.toPx() }.roundToInt()),
+        onDismissRequest = onDismiss,
+        properties = PopupProperties(focusable = true)
+    ) {
+        Column(
+            Modifier.width(220.dp)
+                .shadow(12.dp, RoundedCornerShape(16.dp), clip = false)
+                .clip(RoundedCornerShape(16.dp)).background(p.card)
+        ) {
+            animModes.forEachIndexed { i, key ->
+                val on = current == key
+                if (i > 0) Box(Modifier.fillMaxWidth().height(1.dp).background(p.chip))
+                Row(
+                    Modifier.fillMaxWidth().height(50.dp)
+                        .clickable { onPick(key) }
+                        .padding(horizontal = 18.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        pagemodeName(key), fontSize = 15.sp, color = p.ink,
+                        maxLines = 1, modifier = Modifier.weight(1f)
+                    )
+                    if (on) Icon(Icons.Default.Check, contentDescription = null, tint = p.accent, modifier = Modifier.size(18.dp))
+                }
+            }
+        }
+    }
+}
+
 @Composable
 private fun MStepper(title: String, value: String, unit: String, p: MdsPalette, onMinus: () -> Unit, onPlus: () -> Unit) {
     MCard(p) {
@@ -379,12 +430,6 @@ private fun MdsStyleCard(
             maxLines = 2,
             modifier = Modifier.align(Alignment.Center).padding(horizontal = 3.dp)
         )
-        if (selected) {
-            Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(12.dp).background(p.accent),
-                contentAlignment = Alignment.Center) {
-                Text("✓", fontSize = 8.sp, color = p.onAccent)
-            }
-        }
     }
 }
 
@@ -421,30 +466,12 @@ private fun MdsThemeCard(
                 contentScale = androidx.compose.ui.layout.ContentScale.Crop,
                 modifier = Modifier.matchParentSize()
             )
-            // 带图的格子：名字压在图下沿的一条实底暗带上，白字才读得清（纯白字压浅纸会糊）
-            Box(
-                Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(15.dp)
-                    .background(Color.Black.copy(alpha = 0.62f)),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    t.name, fontSize = 9.sp, color = Color.White, maxLines = 1,
-                    modifier = Modifier.padding(horizontal = 2.dp)
-                )
-            }
-        } else {
-            Text(
-                t.name, fontSize = 9.sp, color = ink, textAlign = TextAlign.Center, maxLines = 2,
-                modifier = Modifier.align(Alignment.Center).padding(horizontal = 3.dp)
-            )
         }
-        // 选中标记挂在右上角：不跟任何一条底部文字条抢位置（两条叠一起名字就被盖掉）
-        if (active) {
-            Box(
-                Modifier.align(Alignment.TopEnd).padding(3.dp).size(14.dp).clip(CircleShape).background(p.accent),
-                contentAlignment = Alignment.Center
-            ) { Text("✓", fontSize = 7.5.sp, color = p.onAccent) }
-        }
+        // 名称与内置纸样格一致：句中居中、用纸样墨色，不压半透明暗条/白字
+        Text(
+            t.name, fontSize = 10.sp, color = ink, textAlign = TextAlign.Center, maxLines = 2,
+            modifier = Modifier.align(Alignment.Center).padding(horizontal = 3.dp)
+        )
     }
 }
 
@@ -560,7 +587,6 @@ private fun MdsPillTabs(labels: List<String>, index: Int, p: MdsPalette, modifie
 private val subTitles = mapOf(
     "margin" to "边距",
     "hf" to "页眉 · 页脚",
-    "anim" to "翻页动画",
     "info" to "排版"
 )
 
@@ -571,6 +597,9 @@ fun SettingsSheet(settings: ReaderSettings, onDismiss: () -> Unit, onChange: (Re
     var tab by remember { mutableStateOf(0) }
     var sub by remember { mutableStateOf<String?>(null) }
     var showLog by remember { mutableStateOf(false) }
+    val pagerState = rememberPagerState(initialPage = 0, pageCount = { 4 })
+    LaunchedEffect(pagerState.currentPage) { tab = pagerState.currentPage }
+    val scope = rememberCoroutineScope()
     PlatformBackHandler(enabled = sub != null || showLog) {
         if (showLog) showLog = false else sub = null
     }
@@ -614,20 +643,6 @@ fun SettingsSheet(settings: ReaderSettings, onDismiss: () -> Unit, onChange: (Re
                         interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
                         indication = null
                     ) { }
-                    .pointerInput(tab, sub) {
-                        var acc = 0f
-                        detectHorizontalDragGestures(
-                            onDragStart = { acc = 0f },
-                            onDragEnd = {
-                                if (sub == null) {
-                                    val th = 56.dp.toPx()
-                                    if (acc <= -th && tab < 3) tab += 1
-                                    else if (acc >= th && tab > 0) tab -= 1
-                                }
-                                acc = 0f
-                            }
-                        ) { _, delta -> acc += delta }
-                    }
             ) {
                 Row(
                     Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
@@ -651,30 +666,43 @@ fun SettingsSheet(settings: ReaderSettings, onDismiss: () -> Unit, onChange: (Re
                     ) { Text(if (night) "☀" else "☾", fontSize = 15.sp, color = p.ink) }
                 }
 
-                Column(
-                    Modifier.fillMaxWidth().weight(1f, fill = false)
-                        .verticalScroll(rememberScrollState())
-                        .padding(horizontal = 14.dp),
-                ) {
-                    val s = sub
-                    when (s) {
-                        null -> when (tab) {
-                            0 -> GlobalPage(p, settings, applyAll, open)
-                            1 -> MenuPage(p, settings, applyAll)
-                            2 -> InfoPage(p, settings, applyAll, open)
-                            else -> MorePage(p, settings, applyAll, open) { showLog = true }
+                Box(Modifier.weight(1f, fill = false)) {
+                    when (sub) {
+                        null -> HorizontalPager(
+                            state = pagerState,
+                            modifier = Modifier.fillMaxWidth()
+                        ) { page ->
+                            Box(
+                                Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+                                    .padding(horizontal = 14.dp)
+                            ) {
+                                when (page) {
+                                    0 -> GlobalPage(p, settings, applyAll, open)
+                                    1 -> MenuPage(p, settings, applyAll)
+                                    2 -> InfoPage(p, settings, applyAll, open)
+                                    else -> MorePage(p, settings, applyAll, open) { showLog = true }
+                                }
+                            }
                         }
-                        "margin" -> MarginPage(p, settings, applyAll)
-                        "hf" -> HfPage(p, settings, applyAll)
-                        "info" -> InfoPage(p, settings, applyAll, open)
-                        else -> AnimPage(p, settings, applyAll)
+                        else -> Box(
+                            Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+                                .padding(horizontal = 14.dp)
+                        ) {
+                            when (sub) {
+                                "margin" -> MarginPage(p, settings, applyAll)
+                                "hf" -> HfPage(p, settings, applyAll)
+                                "info" -> InfoPage(p, settings, applyAll, open)
+                                else -> {}
+                            }
+                        }
                     }
-                    Spacer(Modifier.height(8.dp))
                 }
 
                 if (sub == null) {
                     Box(Modifier.fillMaxWidth().padding(horizontal = 14.dp)) {
-                        MdsPillTabs(listOf("全局", "菜单", "信息", "更多"), tab, p) { tab = it }
+                        MdsPillTabs(listOf("全局", "菜单", "信息", "更多"), tab, p) {
+                            scope.launch { pagerState.animateScrollToPage(it) }
+                        }
                     }
                 }
                 Spacer(Modifier.height(12.dp))
@@ -693,6 +721,7 @@ private fun GlobalPage(p: MdsPalette, s: ReaderSettings, onChange: (ReaderSettin
     var askNew by remember { mutableStateOf(false) }
     var askRename by remember { mutableStateOf<ThemeTarget?>(null) }
     var actions by remember { mutableStateOf<ThemeTarget?>(null) }
+    var animMenu by remember { mutableStateOf(false) }
     // 新主题的默认名字按现有条数往后排，省得每次都要自己起
     val defaultName = "主题 " + (themes.size + 1)
 
@@ -720,10 +749,6 @@ private fun GlobalPage(p: MdsPalette, s: ReaderSettings, onChange: (ReaderSettin
                         }
                     }
                     MdsRoundIcon(Icons.Outlined.RemoveRedEye, p, selected = s.eyeCare) { onChange(s.copy(eyeCare = !s.eyeCare)) }
-                    Spacer(Modifier.width(8.dp))
-                    MdsRoundIcon(if (s.theme == "night") Icons.Outlined.LightMode else Icons.Outlined.DarkMode, p) {
-                        onChange(s.copy(theme = if (s.theme == "night") "day" else "night"))
-                    }
                 }
                 Spacer(Modifier.height(10.dp))
                 Row(
@@ -804,20 +829,20 @@ private fun GlobalPage(p: MdsPalette, s: ReaderSettings, onChange: (ReaderSettin
                             .clickable { askNew = true },
                         contentAlignment = Alignment.Center
                     ) { Text("＋", fontSize = 16.sp, color = p.ink) }
-                    Box(
-                        Modifier.size(40.dp, 56.dp).clip(RoundedCornerShape(8.dp))
-                            .background(p.chip).border(1.dp, p.accent.copy(alpha = 0.35f), RoundedCornerShape(8.dp))
-                            .clickable { open("anim") },
-                        contentAlignment = Alignment.Center
-                    ) { Text("›", fontSize = 17.sp, color = p.ink) }
                 }
             }
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.weight(1f)) {
-                MEntry("翻页动画", p, pagemodeName(s.pageMode)) { open("anim") }
+                MEntry("翻页动画", p, pagemodeName(s.pageMode)) { animMenu = true }
+                if (animMenu) {
+                    MAnimMenu(p, current = s.pageMode, onDismiss = { animMenu = false }) { key ->
+                        onChange(s.copy(pageMode = key))
+                        animMenu = false
+                    }
+                }
             }
-            MdsSquareIcon(Icons.Outlined.Speed, p) { open("anim") }
+            MdsSquareIcon(Icons.Outlined.Speed, p) { animMenu = true }
             MdsSquareIcon(Icons.Outlined.CropFree, p) { open("margin") }
         }
     }
@@ -866,6 +891,9 @@ private fun MenuPage(p: MdsPalette, s: ReaderSettings, onChange: (ReaderSettings
         MSwitch("上下翻页按钮", s.navButtons, p) { onChange(s.copy(navButtons = it)) }
         MSlider("点击热区", s.hotZone, 0.1f..0.5f, "${(s.hotZone * 100).roundToInt()}%", p, step = 0.02f) {
             onChange(s.copy(hotZone = it))
+        }
+        MSlider("滑动距离", s.turnSlop, 12f..60f, "${s.turnSlop.roundToInt()}px", p, step = 1f) {
+            onChange(s.copy(turnSlop = it))
         }
         MSlider("动画速度", s.animScale, 0.6f..1.4f, round1(s.animScale), p, step = 0.1f) {
             onChange(s.copy(animScale = it))
@@ -1099,32 +1127,9 @@ private fun HfPage(p: MdsPalette, s: ReaderSettings, onChange: (ReaderSettings) 
 
 /* ── 二级页：翻页动画 ─────────────────────────────────── */
 
-@Composable
-private fun AnimPage(p: MdsPalette, s: ReaderSettings, onChange: (ReaderSettings) -> Unit) {
-    val modes = listOf("cover", "slide", "flip", "ios", "google", "parallax", "scroll", "fade", "none")
-    val names = modes.map { pagemodeName(it) }
-    val speeds = listOf(0.6f, 0.85f, 1.0f, 1.3f)
-    val speedNames = listOf("极速", "快速", "适中", "优雅")
-    Column(Modifier.fillMaxWidth()) {
-        MChoice("翻页动画", names, modes.indexOf(s.pageMode).coerceAtLeast(0), p, 3) {
-            onChange(s.copy(pageMode = modes[it]))
-        }
-        MChoice("速度", speedNames, nearestIndex(speeds, s.animScale), p, 4) {
-            onChange(s.copy(animScale = speeds[it]))
-        }
-    }
-}
-
 /* ── 小工具 ───────────────────────────────────────────── */
 
 private fun round1(v: Float): String = ((v * 10).roundToInt() / 10.0).toString()
-
-private fun nearestIndex(list: List<Float>, v: Float): Int {
-    var best = 0
-    var d = Float.MAX_VALUE
-    list.forEachIndexed { i, f -> val dd = kotlin.math.abs(f - v); if (dd < d) { d = dd; best = i } }
-    return best
-}
 
 
 

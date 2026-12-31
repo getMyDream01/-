@@ -1262,6 +1262,8 @@ fun PagedReader(
     onTurnBeforeStart: () -> Unit,
     onToggle: () -> Unit,
     panelOpen: Boolean = false,
+    /** 底部浮层（目录/书签/搜索/听书板）盖住正文：锁住翻页与点击，横拖不再穿透 */
+    floatingUp: Boolean = false,
     /** 长按正文起选：按住先出放大镜，手指拖一段，抬手才把整段选区（含文字）丢出去 */
     onPickRange: ((TxtSel, String) -> Unit)? = null,
     /** 长按章首那个大标题：标题不在正文行里，单独给一条口子，把标题文字交出去 */
@@ -1295,8 +1297,9 @@ fun PagedReader(
     // 「我的 → 缓存清理」也能真的把这些图放掉
     val cache = PageBitmaps.map
     // 每帧都会查缓存，键前缀预先算好，别在绘制阶段反复拼字符串
-    val keyBase = remember(sizePx, settings, insetTop, insetBottom, Papers.id) {
-        "${settings.hashCode()}:${sizePx.width}x${sizePx.height}:${insetTop.toInt()}:${insetBottom.toInt()}:${Papers.id}"
+    val keyBase = remember(bookId, sizePx, settings, insetTop, insetBottom, Papers.id) {
+        // 键必须带 bookId：跨书同章号/同页号不能命中上一本排好的位图，否则换书后首屏会露出旧书画面
+        "$bookId:${settings.hashCode()}:${sizePx.width}x${sizePx.height}:${insetTop.toInt()}:${insetBottom.toInt()}:${Papers.id}"
     }
     fun bitmapOf(p: RPage): ImageBitmap? {
         if (sizePx.width < 10 || sizePx.height < 10) return null
@@ -1385,8 +1388,9 @@ fun PagedReader(
 
     fun settle(travelled: Float = 0f, pageWidth: Float = 0f) {
         // 正向：卷过三成才翻走，往回翻反过来——纸展开过七成才算翻回上一页；
-        // 另外「手指横向滑够一小段」也直接算翻，不必从头划到尾
-        val far = pageWidth > 0f && travelled >= pageWidth * 0.26f
+        // 另外「手指横向滑过设置的滑动距离」也直接算翻，不必从头划到尾
+        val slopPx = settings.turnSlop * density.density
+        val far = travelled >= slopPx
         val turn = if (direction < 0) (progress <= 1f - CURL_COMMIT) || far else (progress >= CURL_COMMIT) || far
         if (direction < 0) runTo(if (turn) 0f else 1f, turn) else runTo(if (turn) 1f else 0f, turn)
     }
@@ -1456,7 +1460,7 @@ fun PagedReader(
                     sourceCenter = { magAt ?: Offset.Unspecified }, zoom = 1.2f
                 ) else Modifier
             )
-            .pointerInput(pages.size, page, panelOpen, sizePx, settings) {
+            .pointerInput(pages.size, page, panelOpen, floatingUp, sizePx, settings) {
                 // 逐像素跟手：不用 detectHorizontalDragGestures，它要先吃掉一段滑动阈值。
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
@@ -1477,10 +1481,11 @@ fun PagedReader(
                     val noAnim = settings.pageMode == "none"
                     val hot = settings.hotZone.coerceIn(0.10f, 0.45f)
                     val follow = settings.followFinger
+                    val slopPx = settings.turnSlop * density.density
                     // 这一页是不是本章第一页 / 最后一页：到头了就只能换章，不能卷纸
                     var edge = false
-                    // 菜单（工具条）开着的时候，整页只接受「点一下收起菜单」：不翻页、不跟手、不长按
-                    val lock = panelOpen
+                    // 菜单（工具条）或底部浮层开着的时候，整页只接受「点一下收起菜单」：不翻页、不跟手、不长按
+                    val lock = panelOpen || floatingUp
                     var up = false
                     // 起选后才量这一页：量一次，后面的行/字反查和手柄定位都用它
                     var selPg: RPage? = null
@@ -1564,7 +1569,7 @@ fun PagedReader(
                             val dxTotal = x - originX
                             travelled = max(travelled, abs(dxTotal))
                             vMoved = max(vMoved, abs(y - originY))
-                            if (!noAnim && dirn == 0 && abs(dxTotal) > (Prefs.get("turnSlop", "24").toFloatOrNull() ?: 24f) * density.density &&
+                            if (!noAnim && dirn == 0 && abs(dxTotal) > slopPx &&
                                 // 下拉加书签这条手势是竖直的：竖直走得多的时候不认横滑，
                                 // 否则一往下拉就顺带把纸卷起来（用户说的「下拉过程中会左右滑动」）
                                 abs(dxTotal) > vMoved * 1.25f && !PullBusy.on
@@ -1612,8 +1617,10 @@ fun PagedReader(
                         }
                     } else if (dirn == 0) {
                         progress = 0f
-                        // 只是在屏幕上拖了一下就当点按会误翻页，位移大了就不算点
-                        if (travelled > (Prefs.get("turnSlop", "24").toFloatOrNull() ?: 24f) * density.density * 1.25f ||
+                        // 菜单或浮层盖着：抬手什么都不做，不翻页、不切菜单
+                        if (floatingUp) {
+                            // 底部浮层开着：什么都不做
+                        } else if (travelled > slopPx * 1.25f ||
                             vMoved > 24f * density.density ||
                             // 下拉书签会把位移吃掉，正文这边量不到 vMoved，靠时间窗挡住误开菜单
                             PullBusy.justEnded()
@@ -1627,7 +1634,7 @@ fun PagedReader(
                                 else -> onToggle()
                             }
                         }
-                    } else if (!panelOpen) {
+                    } else if (!panelOpen && !floatingUp) {
                         if (edge) {
                             // 本章到头：不演那张假翻页，直接换章（换章后进度归零）
                             AppLog.i("page", "到本章边界 dir=$dirn page=$page/${pages.lastIndex} → 换章")
@@ -1736,39 +1743,33 @@ fun PagedReader(
                 else -t01 * size.width * (if (back) 0.55f else 1f)
                 val inOff = if (direction < 0) -t01 * size.width else (1f - t01) * size.width
                 drawImage(cp, dstOffset = IntOffset(curOff.toInt(), 0), dstSize = full)
-                val band = 18f * density.density
-                val edgeX = inOff + (if (direction < 0) size.width else 0f)
-                drawRect(
-                    brush = Brush.horizontalGradient(
-                        listOf(Color(0x22000000), Color(0x00000000)),
-                        startX = edgeX, endX = edgeX + band
-                    ),
-                    topLeft = Offset(edgeX, 0f), size = Size(band, size.height)
-                )
                 drawImage(incoming, dstOffset = IntOffset(inOff.toInt(), 0), dstSize = full)
-                // 上面那条暗边画在被新页盖住的区域里，正翻时整条会被新页吃掉（正翻没阴影、反翻有）。
-                // 两页贴合的缝上再压一层：新页靠缝那侧总有一条由深到浅的边影，正反一致
-                val seamBand = 22f * density.density
-                if (direction < 0) {
-                    // 新页从左边进来：缝在它右缘，暗在右缘、向内变浅
-                    val x1 = inOff + size.width
-                    drawRect(
-                        brush = Brush.horizontalGradient(
-                            listOf(Color(0x00000000), Color(0x2E000000)),
-                            startX = x1 - seamBand, endX = x1
-                        ),
-                        topLeft = Offset(x1 - seamBand, 0f), size = Size(seamBand, size.height)
-                    )
-                } else {
-                    // 新页从右边进来：缝在它左缘，暗在左缘、向内变浅
-                    val x0 = inOff
-                    drawRect(
-                        brush = Brush.horizontalGradient(
-                            listOf(Color(0x2E000000), Color(0x00000000)),
-                            startX = x0, endX = x0 + seamBand
-                        ),
-                        topLeft = Offset(x0, 0f), size = Size(seamBand, size.height)
-                    )
+                // 滑动：不画任何边影。
+                // 视差：进来那一页压出的暗边落在它盖住的当前页上（与 cover 同一惯例），
+                // 贴着上层新页的边，朝当前页方向由深到浅。
+                if (back) {
+                    val band = 22f * density.density
+                    if (direction < 0) {
+                        // 上一页从左盖入：它的右缘压在当前页上，阴影向右淡出
+                        val edge = inOff + size.width
+                        drawRect(
+                            brush = Brush.horizontalGradient(
+                                listOf(Color(0x26000000), Color(0x00000000)),
+                                startX = edge, endX = edge + band
+                            ),
+                            topLeft = Offset(edge, 0f), size = Size(band, size.height)
+                        )
+                    } else {
+                        // 下一页从右盖入：它的左缘压在当前页上，阴影向左淡出
+                        val edge = inOff
+                        drawRect(
+                            brush = Brush.horizontalGradient(
+                                listOf(Color(0x00000000), Color(0x26000000)),
+                                startX = edge - band, endX = edge
+                            ),
+                            topLeft = Offset(edge - band, 0f), size = Size(band, size.height)
+                        )
+                    }
                 }
                 return@Canvas
             }

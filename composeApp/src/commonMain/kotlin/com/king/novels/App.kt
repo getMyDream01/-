@@ -53,6 +53,9 @@ import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
@@ -61,6 +64,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.MoreVert
@@ -166,9 +170,11 @@ sealed interface Overlay {
     data class Reader(val novel: String, val index: Int) : Overlay
     data class Pages(val novel: String, val index: Int) : Overlay
     data class Detail(val novel: String) : Overlay
+    /** 书架 ⋮ 更多里的「我的 / 设置」二级页（原底栏「我的」收进来） */
+    object Mine : Overlay
 }
 
-enum class Tab(val label: String) { Read("阅读"), Play("音乐"), Mine("我的") }
+enum class Tab(val label: String) { Shelf("书架"), Play("音乐"), Stats("统计") }
 
 /**
  * 跨页面的壳状态：非 tab 页（书籍详情、我的二级页、设置面板…）打开时把底部 dock 收起来。
@@ -246,7 +252,7 @@ private fun CrashScreen(
 @Composable
 fun AppRoot() {
     val scope = rememberCoroutineScope()
-    var tab by remember { mutableStateOf(Tab.Read) }
+    var tab by remember { mutableStateOf(Tab.Shelf) }
     var overlay by remember { mutableStateOf<Overlay?>(null) }
     var novels by remember { mutableStateOf<List<NovelInfo>>(emptyList()) }
     var novel by remember { mutableStateOf<String?>(Prefs.get("lastNovel", "").ifBlank { null }) }
@@ -266,14 +272,11 @@ fun AppRoot() {
     }
     var err by remember { mutableStateOf("") }
     var importing by remember { mutableStateOf(false) }
-    // 导入二级页
-    var impOpen by remember { mutableStateOf(false) }
-    var impName by remember { mutableStateOf("") }
-    var impSizeKb by remember { mutableStateOf(0) }
-    var impPhase by remember { mutableStateOf("") }
-    var impProgress by remember { mutableFloatStateOf(0f) }
-    var impBook by remember { mutableStateOf<LibBook?>(null) }
-    var impError by remember { mutableStateOf("") }
+    // 顶部轻提示：导入完成 / 失败后回书架弹一条，不再进整屏导入进度页
+    var toast by remember { mutableStateOf("") }
+    LaunchedEffect(toast) {
+        if (toast.isNotEmpty()) { delay(2200); toast = "" }
+    }
     var loading by remember { mutableStateOf(false) }
     var connected by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
@@ -377,40 +380,27 @@ fun AppRoot() {
         fileNames.filter { runCatching { Library.duplicateOf(it) }.getOrNull() != null }
 
     fun importOne(imp: ImportedFile, mode: Library.DupMode = Library.DupMode.MERGE) {
-        // 二级页面：书名、阶段、进度条
-        impOpen = true
-        impName = imp.fileName
-        impSizeKb = imp.bytes.size / 1024
-        impPhase = "准备解析"
-        impProgress = 0f
-        impBook = null
-        impError = ""
         scope.launch {
             err = ""
             importing = true
-            // 全部在本机解析，不碰电脑上的服务
+            // 全部在本机解析，不碰电脑上的服务；解析在后台线程，界面停在书架
             val r = runCatching {
                 withContext(Dispatchers.Default) {
-                    Library.importBook(imp.fileName, imp.bytes, mode) { p, msg ->
-                        AppLog.i("import", "阶段 ${(p * 100).toInt()}% $msg")
-                        scope.launch { impProgress = p; impPhase = msg }
-                    }
+                    Library.importBook(imp.fileName, imp.bytes, mode) { _, _ -> }.getOrThrow()
                 }
-            }.getOrThrow()
+            }
             importing = false
             r.onSuccess { b ->
-                impBook = b
-                impProgress = 1f
-                impPhase = "导入完成"
                 Library.refresh()
                 applyBooks()
                 novel = b.id
                 Prefs.put("lastNovel", b.id)
                 chapters = Library.chapters(b.id)
                 if (b.cover.isNotBlank()) scope.launch { Covers.ensure(b.id) }
+                toast = "导入了一本书籍"
             }.onFailure {
                 val ext = imp.fileName.substringAfterLast('.', "").lowercase()
-                impError = if (ext !in BookParser.EXTS)
+                toast = if (ext !in BookParser.EXTS)
                     "这种格式（$ext）暂时读不了，换成 epub / mobi / txt / docx 再试"
                 else "导入失败：${it.message ?: "读不出正文"}"
             }
@@ -424,58 +414,9 @@ fun AppRoot() {
         }
     }
 
-    /** 文件夹批量导入：mode=MERGE 复用已有记录，mode=COPY 另存并加（1）后缀 */
-    fun runFolderImport(files: List<ImportedFile>, mode: Library.DupMode, refresh: Boolean) {
-        impOpen = true
-        impName = (if (refresh) "文件夹刷新 " else "文件夹导入 ") + "${files.size} 个文件"
-        impSizeKb = 0
-        impPhase = "准备导入"
-        impProgress = 0f
-        impBook = null
-        impError = ""
-        scope.launch {
-            err = ""
-            importing = true
-            var okCount = 0
-            val failed = ArrayList<String>()
-            withContext(Dispatchers.Default) {
-                files.forEachIndexed { i, f ->
-                    val p = (i + 0.5f) / files.size
-                    scope.launch { impProgress = p; impPhase = "(${i + 1}/${files.size}) ${f.fileName}" }
-                    val r = runCatching { Library.importBook(f.fileName, f.bytes, mode) { _, _ -> } }
-                    if (r.isSuccess) okCount++ else failed.add(f.fileName)
-                }
-            }
-            importing = false
-            impProgress = 1f
-            impPhase = "完成 · 新增 $okCount 本" +
-                if (failed.isEmpty()) "" else "，失败 ${failed.size} 个"
-            AppLog.i("import", "文件夹${if (refresh) "刷新" else "导入"}：新增 $okCount / ${files.size}")
-            Library.refresh()
-            applyBooks()
-            if (failed.isNotEmpty()) impError = "没读进来：" + failed.take(6).joinToString("、")
-        }
-    }
-
-    fun doImportFolder(refresh: Boolean = false) {
-        // refresh=true：拿上次授权的目录直接重扫一遍，只补新书；false：重新挑目录
-        val handler: (List<ImportedFile>) -> Unit = { files ->
-            if (files.isEmpty()) {
-                impOpen = false
-                if (refresh) err = "没读到新文件（目录没变，或者授权失效了，可以重新挑一次目录）"
-                AppLog.i("import", "文件夹${if (refresh) "刷新" else "导入"}：没有文件")
-            } else {
-                // 撞上已有书先弹窗问：合并（复用旧记录、清掉旧副本）还是继续导入（书名加（1）后缀）
-                withDupCheck(dupNamesOf(files.map { it.fileName })) { mode ->
-                    runFolderImport(files, mode, refresh)
-                }
-            }
-        }
-        if (refresh) refreshBookFolder(handler) else pickBookFolder(handler)
-    }
-
     /** 打开扫描页。pick=true 弹系统目录选择器（重新授权/换目录）；pick=false 用上次授权的目录重扫 */
     fun openScan(pick: Boolean) {
+        ScanCovers.clear()
         scanOpen = true
         scanBusy = true
         scanSel = emptySet()
@@ -510,7 +451,16 @@ fun AppRoot() {
                         failed.add(item.name)
                     } else {
                         val r = runCatching { Library.importBook(item.name, bytes, mode) { _, _ -> } }.getOrNull()
-                        if (r != null && r.isSuccess) ok++ else failed.add(item.name)
+                        val book = r?.getOrNull()
+                        if (r != null && r.isSuccess && book != null) {
+                            ok++
+                            // 授权目录里的子目录：按顶层目录名归到同名书架分组（书架侧映射；真实 SAF 目录待接）
+                            val relTop = item.rel.trim().substringBefore('/').trim()
+                            if (relTop.isNotBlank()) {
+                                val g = Library.ensureGroup(relTop)
+                                Library.setGroup(listOf(book.id), g.id)
+                            }
+                        } else failed.add(item.name)
                     }
                     AppLog.i("scan", "(${i + 1}/${picked.size}) ${item.name} ${if (ok > 0) "" else ""}")
                 }
@@ -519,9 +469,13 @@ fun AppRoot() {
             applyBooks()
             scanBusy = false
             scanSel = emptySet()
-            scanMsg = "导入完成：新增 $ok 本" +
-                if (failed.isEmpty()) "" else "，${failed.size} 本没读进来（" + failed.take(3).joinToString("、") + "）"
+            scanOpen = false
+            ScanCovers.clear()
             AppLog.i("scan", "导入完成 $ok 本，失败 ${failed.size} 本")
+            toast = when {
+                ok > 0 -> "导入了 $ok 本书籍"
+                else -> "没读进来：" + failed.take(3).joinToString("、")
+            }
         }
     }
 
@@ -537,7 +491,7 @@ fun AppRoot() {
         val inc = runCatching { takeIncomingOpen() }.getOrNull()
         if (inc != null) {
             AppLog.i("open", "接住外部打开 ${inc.fileName} ${inc.bytes.size / 1024}KB")
-            tab = Tab.Read
+            tab = Tab.Shelf
             withDupCheck(dupNamesOf(listOf(inc.fileName))) { mode -> importOne(inc, mode) }
         }
     }
@@ -567,11 +521,10 @@ fun AppRoot() {
     PlatformBackHandler {
         when {
             scanOpen -> scanOpen = false
-            impOpen -> impOpen = false
             showAbout -> showAbout = false
             showSettings -> showSettings = false
             overlay != null -> overlay = null
-            tab != Tab.Read -> tab = Tab.Read
+            tab != Tab.Shelf -> tab = Tab.Shelf
             else -> {
                 val t = nowMillis()
                 if (t - lastBackAt < 2000L) exitApp() else { lastBackAt = t; backHint = true }
@@ -611,9 +564,9 @@ fun AppRoot() {
                     AppLog.i("nav", "tab → ${t.label}")
                     tab = t; overlay = null
                     when (t) {
-                        Tab.Read -> loadNovels()
+                        Tab.Shelf -> loadNovels()
                         Tab.Play -> applyBooks()
-                        Tab.Mine -> Unit
+                        Tab.Stats -> Unit
                     }
                 },
                 onOpenNovel = { n ->
@@ -637,14 +590,16 @@ fun AppRoot() {
                 },
                 onRefresh = { loadNovels() },
                 onImport = { doImport() },
-                onImportFolder = { doImportFolder() },
-                onRefreshFolder = { doImportFolder(true) },
+                // 授权文件夹后先进扫描弹窗：九宫格勾选要导入的书，不再整本直读
+                onImportFolder = { openScan(Prefs.get("folderTree", "").isBlank()) },
+                onRefreshFolder = { openScan(false) },
                 // 授权过一次就直接重扫，别再弹系统选目录
                 onScanFolder = { openScan(Prefs.get("folderTree", "").isBlank()) },
                 onBack = { overlay = null },
                 onSettings = { AppLog.i("nav", "打开全局设置面板"); showSettings = true },
                 onSettingsChange = { s -> settings = s; saveSettings(s) },
-                onAbout = { showAbout = true }
+                onAbout = { showAbout = true },
+                onOpenMine = { overlay = Overlay.Mine }
             )
         }
 
@@ -660,10 +615,10 @@ fun AppRoot() {
             MobileShell(
                 // 拟物书架桌面自带地面和书，dock 不压上去（回经典书架才出来）
                 tab = tab,
-                showDock = overlay == null && !libDetailOpen && !scanOpen && !impOpen && !Chrome.hideDock && !ShelfChrome.hideDock &&
-                    !(tab == Tab.Read && DeskMode.mode != "classic"),
+                showDock = overlay == null && !libDetailOpen && !scanOpen && !Chrome.hideDock && !ShelfChrome.hideDock &&
+                    !(tab == Tab.Shelf && DeskMode.mode != "classic"),
                 fullBleed = overlay is Overlay.Reader || overlay is Overlay.Pages ||
-                    (tab == Tab.Read && DeskMode.mode != "classic"),
+                    (tab == Tab.Shelf && DeskMode.mode != "classic"),
                 onTab = { t -> tab = t; overlay = null },
                 error = err, onRefresh = { loadNovels() }
             ) { body() }
@@ -674,13 +629,25 @@ fun AppRoot() {
             Box(Modifier.fillMaxSize().background(Color(0x16FFB36B)))
         }
 
-        if (impOpen) {
-            ImportPage(
-                fileName = impName, sizeKb = impSizeKb, phase = impPhase, progress = impProgress,
-                book = impBook, error = impError,
-                onClose = { impOpen = false },
-                onAgain = { impOpen = false; doImport() }
-            )
+        // 导入完成 / 失败的轻提示：底部居中胶囊，不拦截点击，2.2 秒自动消失
+        if (toast.isNotEmpty()) {
+            Box(
+                Modifier.fillMaxSize().padding(bottom = 96.dp),
+                contentAlignment = Alignment.BottomCenter
+            ) {
+                Surface(
+                    color = Color(0xCC221E19),
+                    shape = RoundedCornerShape(999.dp),
+                    shadowElevation = 4.dp
+                ) {
+                    Text(
+                        toast,
+                        color = Color(0xFFFFFDF8),
+                        fontSize = 13.sp,
+                        modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp)
+                    )
+                }
+            }
         }
 
         if (scanOpen) {
@@ -697,10 +664,10 @@ fun AppRoot() {
                     byName in keys || byTitle in keys
                 }.map { it.uri }.toSet()
             }
-            ScanPage(
+            ScanSheet(
                 folder = scanFolder, items = scanItems, imported = have,
                 selected = scanSel, busy = scanBusy, msg = scanMsg,
-                onBack = { scanOpen = false },
+                onDismiss = { scanOpen = false; ScanCovers.clear() },
                 onToggle = { uri -> scanSel = if (uri in scanSel) scanSel - uri else scanSel + uri },
                 onSelectAll = { all -> scanSel = if (all) scanItems.map { it.uri }.toSet() - have else emptySet() },
                 onImport = { withDupCheck(dupNamesOf(scanItems.filter { it.uri in scanSel }.map { it.name })) { m -> importScanned(m) } },
@@ -710,7 +677,7 @@ fun AppRoot() {
         }
 
         // 扫描页/导入页是盖在最上面的整屏流程：这时候不许设置面板压上来
-        if (showSettings && !scanOpen && !impOpen) {
+        if (showSettings && !scanOpen) {
             SettingsSheet(settings, onDismiss = { showSettings = false }) {
                 settings = it; saveSettings(it)
             }
@@ -894,11 +861,11 @@ private fun DockItem(t: Tab, selected: Boolean, modifier: Modifier = Modifier, o
 }
 
 private fun tabIcon(t: Tab) = when (t) {
-    Tab.Read -> Icons.Outlined.MenuBook
+    Tab.Shelf -> Icons.Outlined.MenuBook
     // 原来是一枚光秃秃的三角（PlayArrow），放在书卷和人像中间看着像个播放器按钮；
     // 换成唱片/乐库那一枚，和「播放」这一页真正干的事对得上
     Tab.Play -> Icons.Outlined.LibraryMusic
-    Tab.Mine -> Icons.Outlined.Person
+    Tab.Stats -> Icons.Outlined.BarChart
 }
 
 /** 编辑操作条里的一格：一枚居中文字钮，和 dock 同宽同材质，只矮一档 */
@@ -924,203 +891,6 @@ private fun EditBarAction(
     }
 }
 
-// ───────────────────────────── 导入二级页 ─────────────────────────────
-
-private val IMPORT_STEPS = listOf(
-    0.05f to "读取文件",
-    0.60f to "解析正文",
-    0.76f to "切章入库",
-    0.92f to "封面与书目"
-)
-
-@Composable
-fun ImportPage(
-    fileName: String,
-    sizeKb: Int,
-    phase: String,
-    progress: Float,
-    book: LibBook?,
-    error: String,
-    onClose: () -> Unit,
-    onAgain: () -> Unit
-) {
-    val done = book != null
-    val failed = error.isNotBlank()
-    val target = progress.coerceIn(0f, 1f)
-    val bar by animateFloatAsState(target, tween(360), label = "impBar")
-    val pulse = rememberInfiniteTransition(label = "impPulse")
-    val slide by pulse.animateFloat(
-        0f, 1f,
-        infiniteRepeatable(tween(1400, easing = LinearEasing), RepeatMode.Restart),
-        label = "impSlide"
-    )
-
-    Surface(Modifier.fillMaxSize(), color = Jin.paper) {
-        Column(
-            Modifier.fillMaxSize()
-                .padding(top = barTopDp(), bottom = barBottomDp())
-                .padding(horizontal = 18.dp)
-                .verticalScroll(rememberScrollState())
-        ) {
-            Spacer(Modifier.height(4.dp))
-            MdTopBar(title = "导入书籍", onBack = onClose)
-            Spacer(Modifier.height(8.dp))
-
-            Surface(
-                color = Jin.card,
-                shape = RoundedCornerShape(Jin.radiusCard),
-                border = BorderStroke(1.dp, Jin.hairline),
-                shadowElevation = 2.dp,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Outlined.Description, contentDescription = null, tint = Jin.ember, modifier = Modifier.size(20.dp))
-                    Spacer(Modifier.width(10.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            fileName, fontSize = 13.sp, color = Jin.ink, maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        if (sizeKb > 0) {
-                            Spacer(Modifier.height(3.dp))
-                            Text("$sizeKb KB", fontSize = 11.sp, color = Jin.inkFaint)
-                        }
-                    }
-                }
-            }
-
-            Spacer(Modifier.height(14.dp))
-
-            Surface(
-                color = Jin.card,
-                shape = RoundedCornerShape(Jin.radiusCard),
-                border = BorderStroke(1.dp, Jin.hairline),
-                shadowElevation = 2.dp,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(Modifier.padding(16.dp)) {
-                    Row(verticalAlignment = Alignment.Bottom) {
-                        Text(
-                            (bar * 100).roundToInt().toString(),
-                            fontFamily = Jin.serif, fontSize = 30.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = if (failed) Jin.ember else Jin.ink
-                        )
-                        Text(" %", fontSize = 13.sp, color = Jin.inkFaint)
-                        Spacer(Modifier.weight(1f))
-                        Text(
-                            when {
-                                failed -> "失败"
-                                done -> "完成"
-                                else -> "解析中"
-                            },
-                            fontSize = 11.sp, color = if (failed) Jin.ember else if (done) Jin.ok else Jin.inkFaint
-                        )
-                    }
-                    Spacer(Modifier.height(10.dp))
-                    // 进度条：底槽 + 实心进度 + 未完成时的滑动高光
-                    Canvas(
-                        Modifier.fillMaxWidth().height(8.dp)
-                    ) {
-                        val h = size.height
-                        val r = h / 2
-                        drawRoundRect(Jin.paperDeep, cornerRadius = CornerRadius(r, r))
-                        val fw = size.width * bar
-                        if (fw > 0f) {
-                            drawRoundRect(
-                                if (failed) Jin.ember else if (done) Jin.ok else Jin.ember,
-                                size = Size(fw, h), cornerRadius = CornerRadius(r, r)
-                            )
-                        }
-                        if (!done && !failed) {
-                            val bandW = size.width * 0.16f
-                            val x = (size.width + bandW) * slide - bandW
-                            val l = x.coerceAtLeast(0f)
-                            val rr = (x + bandW).coerceAtMost(size.width)
-                            if (rr - l > 1f) {
-                                drawRoundRect(
-                                    Color(0x33FFFFFF),
-                                    topLeft = Offset(l, 0f),
-                                    size = Size(rr - l, h),
-                                    cornerRadius = CornerRadius(r, r)
-                                )
-                            }
-                        }
-                    }
-                    Spacer(Modifier.height(10.dp))
-                    Text(
-                        when {
-                            failed -> error
-                            done -> "${book!!.title} · ${book.chapterCount} 章"
-                            else -> phase.ifBlank { "准备解析" }
-                        },
-                        fontSize = 12.sp,
-                        color = if (failed) Jin.ember else Jin.inkSoft
-                    )
-                    Spacer(Modifier.height(14.dp))
-                    IMPORT_STEPS.forEach { (at, label) ->
-                        val hit = bar >= at - 0.001f
-                        val active = !hit && !done && !failed && target >= at - 0.62f
-                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = 5.dp)) {
-                            Box(
-                                Modifier.size(16.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Canvas(Modifier.size(16.dp)) {
-                                    val rr = size.minDimension / 2
-                                    drawCircle(
-                                        color = if (hit) Jin.ok else if (active) Jin.ember else Jin.hairline,
-                                        radius = rr
-                                    )
-                                    if (hit) {
-                                        drawLine(
-                                            Color(0xFFFFFDF8),
-                                            Offset(rr * 0.55f, rr),
-                                            Offset(rr - rr * 0.45f, rr * 1.45f),
-                                            strokeWidth = 1.6f
-                                        )
-                                        drawLine(
-                                            Color(0xFFFFFDF8),
-                                            Offset(rr - rr * 0.45f, rr * 1.45f),
-                                            Offset(rr * 1.5f, rr * 0.62f),
-                                            strokeWidth = 1.6f
-                                        )
-                                    }
-                                }
-                            }
-                            Spacer(Modifier.width(10.dp))
-                            Text(
-                                label,
-                                fontSize = 12.5.sp,
-                                color = if (hit) Jin.ink else if (active) Jin.inkSoft else Jin.inkFaint
-                            )
-                        }
-                    }
-                }
-            }
-
-            Spacer(Modifier.height(18.dp))
-            Row(Modifier.fillMaxWidth()) {
-                OutlinedButton(
-                    onClick = onAgain,
-                    modifier = Modifier.weight(1f),
-                    shape = RoundedCornerShape(Jin.radiusPill),
-                    border = BorderStroke(1.dp, Jin.hairline),
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = Jin.inkSoft)
-                ) { Text("再导入一本", fontSize = 13.sp) }
-                Spacer(Modifier.width(12.dp))
-                Button(
-                    onClick = onClose,
-                    enabled = done || failed,
-                    modifier = Modifier.weight(1f),
-                    shape = RoundedCornerShape(Jin.radiusPill),
-                    colors = ButtonDefaults.buttonColors(containerColor = Jin.ember, contentColor = Color(0xFFFFFDF8))
-                ) { Text(if (done) "开始阅读" else "返回书架", fontSize = 13.sp) }
-            }
-            Spacer(Modifier.height(120.dp))
-        }
-    }
-}
 
 
 @Composable
@@ -1245,6 +1015,7 @@ fun AppBody(
     onSettings: () -> Unit,
     onSettingsChange: (ReaderSettings) -> Unit,
     onAbout: () -> Unit,
+    onOpenMine: () -> Unit = {},
     onBooksChanged: () -> Unit = {},
     onDetailVisible: (Boolean) -> Unit = {}
 ) {
@@ -1293,8 +1064,14 @@ fun AppBody(
             onBooksChanged = onBooksChanged
         )
 
+        is Overlay.Mine -> MinePage(
+            novel = novel, chapters = chapters, connected = connected,
+            onAbout = onAbout, onSettings = onSettings, onScanFolder = onScanFolder,
+            onOpenChapter = { n, idx -> onOpenChapter(n, idx) }
+        )
+
         null -> when (tab) {
-            Tab.Read -> if (DeskMode.mode == "classic") {
+            Tab.Shelf -> if (DeskMode.mode == "classic") {
                 LibraryPage(
                     novels = novels, novel = novel, chapters = chapters,
                     loading = loading, connected = connected,
@@ -1304,14 +1081,15 @@ fun AppBody(
                     onDetail = { n -> onOpenDetail(n) },
                     onContinue = { n, idx -> onOpenChapter(n, idx) },
                     onBooksChanged = onBooksChanged,
-                    onDetailVisible = onDetailVisible
+                    onDetailVisible = onDetailVisible,
+                    onOpenMine = onOpenMine
                 )
             } else {
                 ShelfDeskHost(
                     novels = novels,
                     onOpen = { id, idx -> onOpenChapter(id, idx) },
-                    onImport = { AppLog.i("desk", "桌面：导入书籍"); onScanFolder() },
                     onClassic = { DeskMode.toClassic() },
+                    onAdd = onImport,
                     modifier = Modifier.fillMaxSize()
                 )
             }
@@ -1320,11 +1098,10 @@ fun AppBody(
                 onOpenChapter = { n, idx -> onOpenChapter(n, idx) }
             )
 
-            Tab.Mine -> MinePage(
-                novel = novel, chapters = chapters, connected = connected,
-                onAbout = onAbout,
-                onSettings = onSettings, onScanFolder = onScanFolder,
-                onOpenChapter = { n, idx -> onOpenChapter(n, idx) })
+            Tab.Stats -> StatsPage(
+                novels = novels, novel = novel, chapters = chapters,
+                onContinue = { n, idx -> onOpenChapter(n, idx) }
+            )
         }
     }
     }
@@ -1392,7 +1169,8 @@ fun LibraryPage(
     onDetail: (String) -> Unit,
     onContinue: (String, Int) -> Unit,
     onBooksChanged: () -> Unit = {},
-    onDetailVisible: (Boolean) -> Unit = {}
+    onDetailVisible: (Boolean) -> Unit = {},
+    onOpenMine: () -> Unit = {}
 ) {
     val ui = remember { LibUi() }
     LibScreen(
@@ -1400,7 +1178,7 @@ fun LibraryPage(
         importing = importing,
         onRefresh = onRefresh, onImport = onImport, onImportFolder = onImportFolder,
         onRefreshFolder = onRefreshFolder, onOpen = onOpen, onDetail = onDetail, onContinue = onContinue,
-        onBooksChanged = onBooksChanged, onDetailVisible = onDetailVisible
+        onBooksChanged = onBooksChanged, onDetailVisible = onDetailVisible, onOpenMine = onOpenMine
     )
 }
 
@@ -1410,7 +1188,7 @@ private fun LibScreen(
     importing: Boolean,
     onRefresh: () -> Unit, onImport: () -> Unit, onImportFolder: () -> Unit, onRefreshFolder: () -> Unit,
     onOpen: (String) -> Unit, onDetail: (String) -> Unit, onContinue: (String, Int) -> Unit,
-    onBooksChanged: () -> Unit, onDetailVisible: (Boolean) -> Unit
+    onBooksChanged: () -> Unit, onDetailVisible: (Boolean) -> Unit, onOpenMine: () -> Unit = {}
 ) {
     val scrollState = rememberScrollState()
     val pageScope = rememberCoroutineScope()
@@ -1524,7 +1302,8 @@ private fun LibScreen(
                         allGroups = shownGroups, libMap = libMap,
                         searchKey = sKey, searching = hitIds != null,
                         onContinue = { id, ch -> closeSearch(); onContinue(id, ch) },
-                        afterChange = { afterChange() }
+                        afterChange = { afterChange() },
+                        onAdd = onImport
                     )
                 }
                 Spacer(Modifier.height(26.dp))
@@ -1605,7 +1384,8 @@ private fun LibScreen(
 
     LibMenuDialog(
         ui = ui, onImport = onImport, onImportFolder = onImportFolder,
-        onRefreshFolder = onRefreshFolder, onBooksChanged = onBooksChanged, onRefresh = onRefresh
+        onRefreshFolder = onRefreshFolder, onBooksChanged = onBooksChanged, onRefresh = onRefresh,
+        onOpenMine = onOpenMine
     )
     LibManageDialogs(
         ui = ui, novels = novels, allGroups = allGroups, libMap = libMap,
@@ -1620,12 +1400,24 @@ private fun LibTopRow(ui: LibUi) {
     val side = if (isDesktop) 44.dp else 20.dp
     val topPad = if (isDesktop) 30.dp else 6.dp
     val barH = 38.dp
+    // 与二级页 TopBarGlass 同款薄色面 + 向下渐隐：不铺不透明纸色，网格内容滚到顶栏下时能透出来
+    val bus = SettingsBus.version
+    val barAlpha = (Prefs.get("menuAlpha", "100").toIntOrNull() ?: 100).coerceIn(45, 100) / 100f
+    val glassBg = if (Skin.dark) Color.Black else Color.White
+    val glassBase = if (Skin.dark) 0.12f else 0.60f
+    val topBrush = Brush.verticalGradient(
+        listOf(
+            glassBg.copy(alpha = glassBase * barAlpha),
+            glassBg.copy(alpha = glassBase * barAlpha * 0.55f),
+            Color.Transparent
+        )
+    )
     // 胶囊就是那颗放大镜圆钮本身：同一个形状（圆 → 长条两端半圆），只改宽度和位置，
     // 所以点开时是「这颗钮自己变长」，不是再叠一层搜索条上去
     val pill = RoundedCornerShape(percent = 50)
     BoxWithConstraints(
         Modifier.fillMaxWidth()
-            .background(Jin.paper)
+            .background(topBrush)
             .padding(start = side, end = side)
             .padding(top = topPad)
     ) {
@@ -1662,17 +1454,6 @@ private fun LibTopRow(ui: LibUi) {
                     fontWeight = FontWeight.Normal, color = Jin.ink,
                     modifier = Modifier.alpha(chrome)
                 )
-                Spacer(Modifier.width(10.dp))
-                // 书架形态切换：经典列表 ⇄ 拟物 3D 桌面，点一下上下堆叠切到另一种
-                Box(
-                    Modifier.alpha(chrome)
-                        .size(barH)
-                        .clip(pill)
-                        .background(Jin.card)
-                        .clickable { DeskMode.toDesk() },
-                    contentAlignment = Alignment.Center
-                ) { Icon(Icons.Outlined.GridView, contentDescription = "切换到拟物桌面", tint = Jin.inkSoft,
-                    modifier = Modifier.size(20.dp)) }
                 Spacer(Modifier.weight(1f))
                 // 全部折叠进这一颗 ⋮：本机书库、导入、整理、同步都在里面
                 Box(
@@ -1869,7 +1650,8 @@ private fun LibListBlock(
     ui: LibUi, novels: List<NovelInfo>, looseBooks: List<NovelInfo>,
     allGroups: List<LibGroup>, libMap: Map<String, LibBook>,
     searchKey: String = "", searching: Boolean = false,
-    onContinue: (String, Int) -> Unit, afterChange: () -> Unit
+    onContinue: (String, Int) -> Unit, afterChange: () -> Unit,
+    onAdd: () -> Unit = {}
 ) {
     Spacer(Modifier.height(16.dp))
     // 分组：默认只有「全部」；只有在读、已读完里真有书，才会多出那一个分组。
@@ -1963,14 +1745,16 @@ private fun LibListBlock(
                         afterChange()
                     }
                 },
-                onMoveIntoFolder = { src, gid -> Library.setGroup(listOf(src), gid); afterChange() }
+                onMoveIntoFolder = { src, gid -> Library.setGroup(listOf(src), gid); afterChange() },
+                onAdd = onAdd
             )
         } else {
             BookRows(
                 books = looseBooks, folders = allGroups, lib = libMap, cols = ui.gcols, editMode = ui.editMode,
                 selBooks = ui.selBooks, selGroups = ui.selGroups,
                 onTap = tapBook, onLong = longBook,
-                onSelectBook = selectBook, onFolderTap = openFolder, onFolderSelect = selectFolder
+                onSelectBook = selectBook, onFolderTap = openFolder, onFolderSelect = selectFolder,
+                onAdd = onAdd
             )
         }
     }
@@ -1981,7 +1765,8 @@ private fun LibListBlock(
 private fun LibMenuDialog(
     ui: LibUi,
     onImport: () -> Unit, onImportFolder: () -> Unit, onRefreshFolder: () -> Unit,
-    onBooksChanged: () -> Unit, onRefresh: () -> Unit
+    onBooksChanged: () -> Unit, onRefresh: () -> Unit,
+    onOpenMine: () -> Unit = {}
 ) {
     if (!ui.menu) return
     // 系统返回先关二级，再关一级，别一下退到别的页
@@ -2011,8 +1796,15 @@ private fun LibMenuDialog(
                 border = BorderStroke(1.dp, Jin.hairline)
             ) {
                 Column(Modifier.padding(vertical = 3.dp)) {
-                    ShelfMenuRow("布局设置", "", arrow = true) { ui.menuSheet = "layout" }
-                    ShelfMenuRow("添加与书单", "", arrow = true) { ui.menuSheet = "add" }
+                    ShelfMenuRow("导入书籍", "", arrow = true) { ui.menuSheet = "import" }
+                    ShelfMenuRow("排序方式", shelfSortLabel(), arrow = true) { ui.menuSheet = "sort" }
+                    ShelfMenuRow("新建分类文件夹", "", arrow = false) { ui.menu = false; ui.askNewGroup = true }
+                    ShelfMenuRow("刷新授权文件夹", "", arrow = false) { ui.menu = false; onRefreshFolder() }
+                    DividerLine()
+                    ShelfMenuRow("书架布局", shelfLayoutLabel(ui), arrow = true) { ui.menuSheet = "layout" }
+                    ShelfMenuRow("整理书架", "", arrow = true) { ui.menuSheet = "add" }
+                    DividerLine()
+                    ShelfMenuRow("我的 / 设置", "", arrow = false) { ui.menu = false; onOpenMine() }
                 }
             }
         } else {
@@ -2032,40 +1824,56 @@ private fun LibMenuDialog(
                         .verticalScroll(rememberScrollState())
                 ) {
                     if (ui.menuSheet == "layout") {
-                        Text("布局", fontSize = 20.sp, fontWeight = FontWeight.Medium, color = Jin.ink)
+                        Text("书架布局", fontSize = 20.sp, fontWeight = FontWeight.Medium, color = Jin.ink)
                         Spacer(Modifier.height(12.dp))
-                        MdChipRow(listOf("宫格", "列表"), if (ui.layout == "grid") 0 else 1) { i ->
-                            ui.layout = if (i == 0) "grid" else "list"; Prefs.put("shelfLayout", ui.layout)
+                        val desk = DeskMode.mode != "classic"
+                        MenuCheckRow("标准两列", !desk && ui.layout == "grid" && ui.gcols == 2) {
+                            ui.layout = "grid"; ui.gcols = 2
+                            Prefs.put("shelfLayout", ui.layout); Prefs.put("gridCols", ui.gcols.toString())
+                            DeskMode.toClassic()
                         }
-                        Spacer(Modifier.height(12.dp))
-                        MdChipRow(listOf("标准（2 列）", "紧凑（3 列）"), if (ui.gcols == 2) 0 else 1) { i ->
-                            ui.gcols = if (i == 0) 2 else 3; Prefs.put("gridCols", ui.gcols.toString())
+                        MenuCheckRow("紧凑三列", !desk && ui.layout == "grid" && ui.gcols == 3) {
+                            ui.layout = "grid"; ui.gcols = 3
+                            Prefs.put("shelfLayout", ui.layout); Prefs.put("gridCols", ui.gcols.toString())
+                            DeskMode.toClassic()
                         }
-                        // 排序改的是 asNovels() 的顺序，书架、3D 排布、宫格一起变
-                        val sortNow = Library.shelfSort()
-                        Spacer(Modifier.height(12.dp))
-                        MdChipRow(listOf("最近阅读", "书名", "加入顺序"),
-                            listOf("recent", "title", "added").indexOf(sortNow).coerceAtLeast(0)) { i ->
-                            Library.setShelfSort(listOf("recent", "title", "added")[i]); onBooksChanged()
+                        MenuCheckRow("列表", !desk && ui.layout == "list") {
+                            ui.layout = "list"; Prefs.put("shelfLayout", ui.layout)
+                            DeskMode.toClassic()
                         }
+                        MenuCheckRow("仿真书架", desk) { DeskMode.toDesk() }
                         Spacer(Modifier.height(10.dp))
                         DividerLine()
                         SheetRow("默认封面") { ui.menuSheet = ""; ui.menu = false; ui.defCoverSheet = true }
-                        SheetRow("回到拟物书架桌面") { ui.menuSheet = ""; ui.menu = false; DeskMode.toDesk() }
+                    } else if (ui.menuSheet == "sort") {
+                        Text("排序方式", fontSize = 20.sp, fontWeight = FontWeight.Medium, color = Jin.ink)
+                        Spacer(Modifier.height(12.dp))
+                        val sortNow = Library.shelfSort()
+                        MenuCheckRow("最近阅读", sortNow == "recent") { Library.setShelfSort("recent"); onBooksChanged() }
+                        MenuCheckRow("加入时间", sortNow == "added") { Library.setShelfSort("added"); onBooksChanged() }
+                        MenuCheckRow("书名首字母", sortNow == "titlePinyin") { Library.setShelfSort("titlePinyin"); onBooksChanged() }
+                        MenuCheckRow("作者首字母", sortNow == "authorPinyin") { Library.setShelfSort("authorPinyin"); onBooksChanged() }
+                        MenuCheckRow("自定义", sortNow == "custom") { Library.setShelfSort("custom"); onBooksChanged() }
+                    } else if (ui.menuSheet == "import") {
+                        Text("导入", fontSize = 20.sp, fontWeight = FontWeight.Medium, color = Jin.ink)
+                        Spacer(Modifier.height(10.dp))
+                        Text("选择文件：可多选，复制到应用，原文件保留。", fontSize = 13.sp, color = Jin.inkSoft)
+                        Spacer(Modifier.height(4.dp))
+                        Text("授权文件夹：直接读取授权目录里的原文件，不复制到应用。", fontSize = 13.sp, color = Jin.inkSoft)
+                        Spacer(Modifier.height(14.dp))
+                        val closeImport = { ui.menuSheet = ""; ui.menu = false }
+                        MdOutlinedButton("选择文件", Modifier.fillMaxWidth()) { closeImport(); onImport() }
+                        Spacer(Modifier.height(10.dp))
+                        MdOutlinedButton("授权一个书籍文件夹", Modifier.fillMaxWidth()) { closeImport(); onImportFolder() }
+                        Spacer(Modifier.height(10.dp))
+                        MdOutlinedButton("选择文件夹书籍", Modifier.fillMaxWidth()) { closeImport(); onRefreshFolder() }
+                        Spacer(Modifier.height(10.dp))
+                        Text("当前授权的文件夹可在「选择文件夹书籍」中重新扫描。", fontSize = 12.sp, color = Jin.inkFaint)
                     } else {
-                        Text("添加与书单", fontSize = 20.sp, fontWeight = FontWeight.Medium, color = Jin.ink)
+                        Text("整理书架", fontSize = 20.sp, fontWeight = FontWeight.Medium, color = Jin.ink)
                         Spacer(Modifier.height(10.dp))
                         DividerLine()
-                        SheetRow("导入书籍") { ui.menuSheet = ""; ui.menu = false; onImport() }
-                        // 「导入文件夹」「刷新授权文件夹」干的是一件事：授权过就直接重扫，没授权才弹选择器
-                        SheetRow(
-                            if (Prefs.get("folderTree", "").isBlank()) "文件夹（读授权目录）"
-                            else "文件夹（重扫已授权目录）"
-                        ) {
-                            ui.menuSheet = ""; ui.menu = false
-                            if (Prefs.get("folderTree", "").isBlank()) onImportFolder() else onRefreshFolder()
-                        }
-                        SheetRow("新建书单") { ui.menuSheet = ""; ui.menu = false; ui.askNewGroup = true }
+                        SheetRow("新建分类文件夹") { ui.menuSheet = ""; ui.menu = false; ui.askNewGroup = true }
                         SheetRow("书籍管理（选书 · 分组 · 移出）") {
                             ui.menuSheet = ""; ui.menu = false; ui.editMode = true
                         }
@@ -2134,6 +1942,39 @@ private fun ShelfMenuRow(label: String, value: String, arrow: Boolean = false, o
     }
 }
 
+/** 排序键 → 菜单右侧现值文案 */
+private fun shelfSortLabel(): String = when (Library.shelfSort()) {
+    "added" -> "加入时间"
+    "title", "titlePinyin" -> "书名首字母"
+    "authorPinyin" -> "作者首字母"
+    "custom" -> "自定义"
+    else -> "最近阅读"
+}
+
+/** 布局 → 菜单右侧现值文案 */
+private fun shelfLayoutLabel(ui: LibUi): String = when {
+    DeskMode.mode != "classic" -> "仿真书架"
+    ui.layout == "list" -> "列表"
+    ui.gcols == 3 -> "紧凑三列"
+    else -> "标准两列"
+}
+
+/** 子菜单里的一行单选：左侧叫法，当前项右侧打勾 */
+@Composable
+private fun MenuCheckRow(label: String, checked: Boolean, onClick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth()
+            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(label, fontSize = 16.sp, color = Jin.ink, modifier = Modifier.weight(1f))
+        if (checked) {
+            Icon(Icons.Filled.Check, contentDescription = null, tint = Jin.ember, modifier = Modifier.size(18.dp))
+        }
+    }
+}
+
 @Composable
 private fun LibManageDialogs(
     ui: LibUi, novels: List<NovelInfo>, allGroups: List<LibGroup>, libMap: Map<String, LibBook>,
@@ -2188,11 +2029,10 @@ private fun LibManageDialogs(
         onClose = { ui.askGroup = false }
     )
 
-    if (ui.askNewGroup) NameDialog(
-        title = "新建分组", hint = "分组名",
+    if (ui.askNewGroup) GroupLocationDialog(
         onCancel = { ui.askNewGroup = false; ui.afterNewGroup = false },
-        onOk = { name ->
-            Library.newGroup(name, if (ui.afterNewGroup) ui.selBooks.toList() else emptyList())
+        onOk = { name, location ->
+            Library.newGroup(name, if (ui.afterNewGroup) ui.selBooks.toList() else emptyList(), location)
             ui.askNewGroup = false; ui.afterNewGroup = false
             ui.selBooks = emptySet(); afterChange()
         }
@@ -2416,6 +2256,66 @@ private fun NameDialog(title: String, hint: String, onCancel: () -> Unit, onOk: 
                     MdPrimaryButton("确定") { onOk(name) }
                 }
             }
+        }
+    }
+}
+
+/** 新建分类文件夹弹窗：名称 + 位置单选（仅书架分类 / 授权目录·阅读相关 / 授权目录·书籍下载） */
+@Composable
+private fun GroupLocationDialog(onCancel: () -> Unit, onOk: (String, String) -> Unit) {
+    var name by remember { mutableStateOf("") }
+    var location by remember { mutableStateOf("local") }
+    Dialog(onDismissRequest = onCancel) {
+        Surface(
+            color = Jin.card, shape = RoundedCornerShape(24.dp),
+            border = BorderStroke(1.dp, Jin.hairline.copy(alpha = 0.55f))
+        ) {
+            Column(Modifier.fillMaxWidth().padding(horizontal = 22.dp, vertical = 18.dp)) {
+                DlgTitle("新建分类文件夹", onCancel)
+                DlgField(name, "输入文件夹名称") { name = it }
+                Spacer(Modifier.height(16.dp))
+                Text("文件夹位置", fontSize = 12.sp, color = Jin.inkFaint)
+                Spacer(Modifier.height(6.dp))
+                LocationOption("仅书架分类", "仅改变书架中的分类，不会创建真实文件夹。", location == "local") { location = "local" }
+                LocationOption("授权目录：阅读相关", "在授权目录中创建真实文件夹，并与书架保持同步。", location == "rel:reading") { location = "rel:reading" }
+                LocationOption("授权目录：书籍下载", "在授权目录中创建真实文件夹，并与书架保持同步。", location == "rel:download") { location = "rel:download" }
+                Row(Modifier.fillMaxWidth().padding(top = 16.dp), horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically) {
+                    MdTonalButton("取消") { onCancel() }
+                    Spacer(Modifier.width(8.dp))
+                    MdPrimaryButton("确定") { onOk(name.trim(), location) }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LocationOption(title: String, desc: String, checked: Boolean, onSelect: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth()
+            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onSelect)
+            .padding(vertical = 10.dp),
+        verticalAlignment = Alignment.Top
+    ) {
+        Box(
+            Modifier.size(18.dp)
+                .clip(RoundedCornerShape(50))
+                .border(
+                    if (checked) 1.5.dp else 1.dp,
+                    if (checked) Jin.ember else Jin.inkFaint,
+                    RoundedCornerShape(50)
+                )
+                .padding(4.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            if (checked) Box(Modifier.size(8.dp).background(Jin.ember, RoundedCornerShape(50)))
+        }
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Text(title, fontSize = 15.sp, color = Jin.ink)
+            Spacer(Modifier.height(2.dp))
+            Text(desc, fontSize = 12.sp, color = Jin.inkFaint)
         }
     }
 }
@@ -3324,11 +3224,13 @@ private fun BookGrid(
     onFolderTap: (LibGroup) -> Unit,
     onFolderSelect: (String) -> Unit,
     onMergeBook: (String, String) -> Unit,
-    onMoveIntoFolder: (String, String) -> Unit
+    onMoveIntoFolder: (String, String) -> Unit,
+    onAdd: () -> Unit = {}
 ) {
-    // 一格 = 一个文件夹或一本书；文件夹排前面
+    // 一格 = 一个文件夹或一本书；文件夹排前面；末尾留一个「＋」空格用于添加书
     val cells: List<Pair<LibGroup?, NovelInfo?>> = remember(folders, books, lib) {
-        folders.map { g -> g to null as NovelInfo? } + books.map { null as LibGroup? to it }
+        folders.map { g -> g to null as NovelInfo? } + books.map { null as LibGroup? to it } +
+                listOf(null to null)
     }
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val gap = 10.dp
@@ -3432,6 +3334,7 @@ private fun BookGrid(
                                     interactionSource = remember { MutableInteractionSource() },
                                     indication = null,
                                     onClick = {
+                                        if (g == null && b == null) { onAdd(); return@combinedClickable }
                                         if (nowMillis() - longAt < 400) Unit
                                         else if (editMode) { if (g != null) onFolderSelect(g.id) else b?.let { onSelectBook(it.id) } }
                                         else if (g != null) onFolderTap(g) else b?.let(onTap)
@@ -3477,6 +3380,18 @@ private fun BookGrid(
                                                 tint = Color.White, modifier = Modifier.size(15.dp)
                                             )
                                         }
+                                    }
+                                }
+                            } else {
+                                // 末尾「＋」空格：点它导入新书
+                                Box(Modifier.fillMaxWidth().aspectRatio(0.66f), contentAlignment = Alignment.Center) {
+                                    Box(
+                                        Modifier.fillMaxSize().clip(RoundedCornerShape(6.dp))
+                                            .border(1.dp, Jin.inkFaint.copy(alpha = 0.5f), RoundedCornerShape(6.dp)),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(Icons.Default.Add, contentDescription = "添加",
+                                            tint = Jin.inkFaint, modifier = Modifier.size(22.dp))
                                     }
                                 }
                             }
@@ -3867,7 +3782,8 @@ private fun BookRows(
     onLong: (NovelInfo) -> Unit,
     onSelectBook: (String) -> Unit,
     onFolderTap: (LibGroup) -> Unit,
-    onFolderSelect: (String) -> Unit
+    onFolderSelect: (String) -> Unit,
+    onAdd: () -> Unit = {}
 ) {
     Column(Modifier.fillMaxWidth()) {
         folders.forEach { g ->
@@ -3950,6 +3866,24 @@ private fun BookRows(
             }
             DividerLine()
         }
+        // 末尾「＋」空格：点它导入新书
+        Row(
+            Modifier.fillMaxWidth().combinedClickable(onClick = onAdd)
+                .padding(vertical = 11.dp, horizontal = 6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                Modifier.width(46.dp).height(62.dp)
+                    .border(1.dp, Jin.inkFaint.copy(alpha = 0.5f), RoundedCornerShape(6.dp)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(Icons.Default.Add, contentDescription = "添加",
+                    tint = Jin.inkFaint, modifier = Modifier.size(22.dp))
+            }
+            Spacer(Modifier.width(14.dp))
+            Text("导入书籍", fontFamily = FontFamily.Serif, fontSize = 17.sp, color = Jin.ink)
+        }
+        DividerLine()
     }
 }
 
@@ -5854,171 +5788,235 @@ private fun ImgBtn(text: String, enabled: Boolean, onClick: () -> Unit) {
     }
 }
 
-// ───────────────────────────── 扫描授权文件夹 ─────────────────────────────
-
 /**
- * 二级页：把授权文件夹里扫到的书列出来，逐本标「已导入 / 未导入」，
- * 勾选之后一次性导入。判定用文件名 + 书名两头对，别只比名字。
+ * 授权文件夹扫出来的书，用九宫格弹窗列给用户勾选：默认全不选，
+ * 可全选未导入、单选、按书名搜索、按名称/格式/时间排序；点弹层空白处直接关闭，不导入。
  */
 @Composable
-private fun ScanPage(
+private fun ScanSheet(
     folder: String, items: List<ScanItem>, imported: Set<String>,
     selected: Set<String>, busy: Boolean, msg: String,
-    onBack: () -> Unit, onToggle: (String) -> Unit, onSelectAll: (Boolean) -> Unit,
+    onDismiss: () -> Unit, onToggle: (String) -> Unit, onSelectAll: (Boolean) -> Unit,
     onImport: () -> Unit, onPickFolder: () -> Unit, onRescan: () -> Unit
 ) {
-    // 整屏流程自己吃掉落在空白处的点击，别再穿透到下面那层页面
-    Surface(Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures { } }, color = Jin.paper) {
-    Column(
-        Modifier.fillMaxSize()
-            // 系统条藏起来时这里会算成 0，标题就顶到屏幕最上沿、和说明字挤在一起；
-            // 所以干脆按状态栏高度留一条固定的顶空（和主界面同一套算法）
-            .padding(top = maxOf(barTopDp(), with(LocalDensity.current) { statusBarHeightPx().toDp() }), bottom = maxOf(barBottomDp(), 10.dp))
-    ) {
-        MdTopBar(
-            title = "扫描到的书",
-            subtitle = if (folder.isBlank()) "还没授权文件夹" else "已授权：$folder",
-            onBack = onBack,
-            actions = {
-                // 顶栏右边那枚「换文件夹」收成一枚描边小胶囊，不再和标题抢同一行高度
-                Box(
-                    Modifier.clip(RoundedCornerShape(999.dp))
-                        .border(1.dp, Jin.hairline, RoundedCornerShape(999.dp))
-                        .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onPickFolder() }
-                        .padding(horizontal = 12.dp, vertical = 6.dp)
-                ) { Text("换文件夹", fontSize = 11.sp, color = Jin.ember) }
-            }
-        )
-        Box(Modifier.fillMaxWidth().height(1.dp).background(Jin.hairline))
-        if (msg.isNotBlank()) {
-            Text(
-                msg, fontSize = 11.sp, color = Jin.inkSoft,
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)
-            )
-        }
-        if (items.isEmpty()) {
-            Column(
-                Modifier.weight(1f).fillMaxWidth(),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center
-            ) {
-                Text("还没有扫到书", fontFamily = FontFamily.Serif, fontSize = 15.sp, color = Jin.inkSoft)
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    "选一个放书的文件夹，App 只读你授权的那一个目录",
-                    fontSize = 11.sp, color = Jin.inkFaint
+    var query by remember { mutableStateOf("") }
+    var sort by remember { mutableStateOf("name") } // name / format / time
+
+    val filtered = remember(items, query, sort) {
+        val q = query.trim().lowercase()
+        val base = if (q.isEmpty()) items else items.filter { it.name.lowercase().contains(q) }
+        when (sort) {
+            "format" -> base.sortedWith(
+                compareBy(
+                    { it.name.substringAfterLast('.', "").lowercase() },
+                    { localizedCompare(it.name, it.name) }
                 )
-                Spacer(Modifier.height(18.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    ScanBtn("选文件夹", primary = true) { onPickFolder() }
-                    ScanBtn("重新扫一遍", primary = false) { onRescan() }
+            )
+            "time" -> base.sortedByDescending { it.lastMod }
+            else -> base.sortedWith(compareBy { localizedCompare(it.name, it.name) })
+        }
+    }
+    val pending = items.count { it.uri !in imported }
+    val allOn = pending > 0 && selected.size == pending
+
+    // 遮罩吃掉落在这里的点击：点空白处关闭且不导入；卡片内部拦截，不穿透
+    Box(
+        Modifier.fillMaxSize().background(Color(0x99171310))
+            .pointerInput(Unit) { detectTapGestures { onDismiss() } }
+    ) {
+        Surface(
+            Modifier.fillMaxSize()
+                .padding(top = 56.dp, bottom = 18.dp, start = 16.dp, end = 16.dp),
+            color = Jin.paper,
+            shape = RoundedCornerShape(20.dp),
+            border = BorderStroke(1.dp, Jin.hairline),
+            shadowElevation = 6.dp
+        ) {
+            Column(Modifier.fillMaxSize()) {
+                // 顶部：标题 + 换文件夹
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text("选择要导入的书", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = Jin.ink)
+                        if (folder.isNotBlank()) Text(folder, fontSize = 10.sp, color = Jin.inkFaint, maxLines = 1)
+                    }
+                    Box(
+                        Modifier.clip(RoundedCornerShape(999.dp))
+                            .border(1.dp, Jin.hairline, RoundedCornerShape(999.dp))
+                            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onPickFolder() }
+                            .padding(horizontal = 12.dp, vertical = 6.dp)
+                    ) { Text("换文件夹", fontSize = 11.sp, color = Jin.ember) }
                 }
-            }
-        } else {
-            LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
-                items(items) { item ->
-                    val on = item.uri in selected
-                    val have = item.uri in imported
-                    // 已在库里的那本不再给勾选框：勾了也是重复导入，只会把库搞得一团
-                    Row(
-                        Modifier.fillMaxWidth()
-                            .clickable(
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = null
-                            ) { if (!have) onToggle(item.uri) }
-                            .padding(horizontal = 16.dp, vertical = 11.dp),
-                        verticalAlignment = Alignment.CenterVertically
+
+                // 搜索框
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.Outlined.Search, contentDescription = null, tint = Jin.inkFaint, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(8.dp))
+                    BasicTextField(
+                        value = query,
+                        onValueChange = { query = it },
+                        singleLine = true,
+                        textStyle = androidx.compose.ui.text.TextStyle(fontSize = 13.sp, color = Jin.ink),
+                        modifier = Modifier.weight(1f),
+                        decorationBox = { inner ->
+                            if (query.isEmpty()) Text("搜索书名", fontSize = 13.sp, color = Jin.inkFaint)
+                            inner()
+                        }
+                    )
+                }
+
+                // 排序切换：名称（默认，A–Z / 拼音序）、格式、时间
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    listOf("name" to "名称", "format" to "格式", "time" to "时间").forEach { (key, label) ->
+                        val on = sort == key
+                        Box(
+                            Modifier.clip(RoundedCornerShape(999.dp))
+                                .background(if (on) Jin.ember else Jin.card, RoundedCornerShape(999.dp))
+                                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { sort = key }
+                                .padding(horizontal = 12.dp, vertical = 6.dp)
+                        ) {
+                            Text(label, fontSize = 11.sp, color = if (on) Jin.white else Jin.inkSoft)
+                        }
+                    }
+                }
+
+                if (msg.isNotBlank()) {
+                    Text(
+                        msg, fontSize = 11.sp, color = Jin.inkSoft,
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp)
+                    )
+                }
+
+                if (filtered.isEmpty()) {
+                    Column(
+                        Modifier.weight(1f).fillMaxWidth(),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center
                     ) {
-                        if (have) {
-                            Box(Modifier.size(18.dp), contentAlignment = Alignment.Center) {
-                                Text("✓", fontSize = 12.sp, color = Color(0xFF4F7F5B))
-                            }
-                        } else {
-                            Box(
-                                Modifier.size(18.dp)
-                                    .background(if (on) Jin.ember else Color.Transparent, RoundedCornerShape(4.dp))
-                                    .border(1.dp, if (on) Jin.ember else Jin.hairline, RoundedCornerShape(4.dp)),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                if (on) Text("✓", fontSize = 11.sp, color = Jin.white)
-                            }
+                        Text(if (items.isEmpty()) "还没有扫到书" else "没有匹配的书", fontFamily = FontFamily.Serif, fontSize = 15.sp, color = Jin.inkSoft)
+                        Spacer(Modifier.height(18.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            ScanBtn("选文件夹", primary = true) { onPickFolder() }
+                            ScanBtn("重新扫一遍", primary = false) { onRescan() }
                         }
-                        Spacer(Modifier.width(12.dp))
-                        Column(Modifier.weight(1f)) {
-                            Text(
-                                item.name, fontSize = 13.sp, lineHeight = 17.sp,
-                                color = if (have) Jin.inkSoft else Jin.ink,
-                                maxLines = 1, overflow = TextOverflow.Ellipsis
-                            )
-                            Spacer(Modifier.height(3.dp))
-                            Text(
-                                buildString {
-                                    append(if (item.size > 0) fmtSize(item.size) else "大小未知")
-                                    if (item.rel.isNotBlank()) append("  ·  ").append(item.rel)
-                                },
-                                fontSize = 10.sp, lineHeight = 13.sp, color = Jin.inkFaint,
-                                maxLines = 1, overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        Spacer(Modifier.width(10.dp))
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Box(
-                                Modifier.size(6.dp).background(
-                                    if (have) Color(0xFF4F7F5B) else Color(0xFFB9A88A),
-                                    RoundedCornerShape(999.dp)
-                                )
-                            )
-                            Spacer(Modifier.width(5.dp))
-                            Text(
-                                if (have) "已导入" else "未导入", fontSize = 10.sp,
-                                color = if (have) Color(0xFF4F7F5B) else Jin.inkFaint
+                    }
+                } else {
+                    LazyVerticalGrid(
+                        columns = GridCells.Fixed(3),
+                        modifier = Modifier.weight(1f).fillMaxWidth(),
+                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        items(filtered) { item ->
+                            ScanCell(
+                                item = item,
+                                selected = item.uri in selected,
+                                have = item.uri in imported,
+                                onClick = { if (item.uri !in imported) onToggle(item.uri) }
                             )
                         }
                     }
-                    Box(Modifier.fillMaxWidth().padding(start = 46.dp).height(1.dp).background(Jin.hairline.copy(alpha = 0.6f)))
                 }
-                item { Spacer(Modifier.height(8.dp)) }
-            }
-            Box(Modifier.fillMaxWidth().height(1.dp).background(Jin.hairline))
-            Row(
-                Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 14.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                val pending = items.count { it.uri !in imported }
-                val allOn = pending > 0 && selected.size == pending
+
+                // 底部：全选未导入 + 导入所选
+                Box(Modifier.fillMaxWidth().height(1.dp).background(Jin.hairline))
                 Row(
-                    Modifier.clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
-                        onSelectAll(!allOn)
-                    },
+                    Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 14.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    Row(
+                        Modifier.clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
+                            onSelectAll(!allOn)
+                        },
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            Modifier.size(18.dp)
+                                .background(if (allOn) Jin.ember else Color.Transparent, RoundedCornerShape(4.dp))
+                                .border(1.dp, if (allOn) Jin.ember else Jin.hairline, RoundedCornerShape(4.dp)),
+                            contentAlignment = Alignment.Center
+                        ) { if (allOn) Text("✓", fontSize = 11.sp, color = Jin.white) }
+                        Spacer(Modifier.width(6.dp))
+                        Text("全选未导入", fontSize = 12.sp, color = Jin.ink)
+                    }
+                    Spacer(Modifier.weight(1f))
                     Box(
-                        Modifier.size(18.dp)
-                            .background(if (allOn) Jin.ember else Color.Transparent, RoundedCornerShape(4.dp))
-                            .border(1.dp, if (allOn) Jin.ember else Jin.hairline, RoundedCornerShape(4.dp)),
-                        contentAlignment = Alignment.Center
-                    ) { if (allOn) Text("✓", fontSize = 11.sp, color = Jin.white) }
-                    Spacer(Modifier.width(6.dp))
-                    // 全选只勾还没导入的：已导入的本子不该再进一次库
-                    Text("全选未导入", fontSize = 12.sp, color = Jin.ink)
-                }
-                Spacer(Modifier.weight(1f))
-                Box(
-                    Modifier
-                        .background(if (busy || selected.isEmpty()) Jin.paperDeep else Jin.ember, RoundedCornerShape(999.dp))
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() }, indication = null
-                        ) { if (!busy && selected.isNotEmpty()) onImport() }
-                        .padding(horizontal = 18.dp, vertical = 10.dp)
-                ) {
-                    Text(
-                        if (busy) "导入中…" else "导入所选 ${selected.size} 本",
-                        fontSize = 12.sp, color = if (busy || selected.isEmpty()) Jin.inkFaint else Jin.white
-                    )
+                        Modifier
+                            .background(if (busy || selected.isEmpty()) Jin.paperDeep else Jin.ember, RoundedCornerShape(999.dp))
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() }, indication = null
+                            ) { if (!busy && selected.isNotEmpty()) onImport() }
+                            .padding(horizontal = 18.dp, vertical = 10.dp)
+                    ) {
+                        Text(
+                            if (busy) "导入中…" else "导入所选 ${selected.size} 本",
+                            fontSize = 12.sp, color = if (busy || selected.isEmpty()) Jin.inkFaint else Jin.white
+                        )
+                    }
                 }
             }
         }
     }
+}
+
+@Composable
+private fun ScanCell(item: ScanItem, selected: Boolean, have: Boolean, onClick: () -> Unit) {
+    val title = item.name.substringBeforeLast('.', "")
+    LaunchedEffect(item.uri) { ScanCovers.ensure(item) }
+    val bmp = ScanCovers.map[item.uri]
+    Column(
+        Modifier.fillMaxWidth().clickable(
+            interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onClick
+        )
+    ) {
+        Box(
+            Modifier.fillMaxWidth().aspectRatio(0.72f)
+                .background(Jin.card, RoundedCornerShape(12.dp))
+                .border(1.dp, if (selected) Jin.ember else Jin.hairline, RoundedCornerShape(12.dp)),
+            contentAlignment = Alignment.Center
+        ) {
+            if (bmp != null) {
+                Image(
+                    bitmap = bmp,
+                    contentDescription = title,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(12.dp))
+                )
+            } else {
+                BookCover(title, Modifier.fillMaxSize(), fs = 11.sp)
+            }
+            // 勾选角标：右上角
+            Box(
+                Modifier.align(Alignment.TopEnd).padding(6.dp).size(18.dp)
+                    .background(if (selected) Jin.ember else Color.Transparent, RoundedCornerShape(5.dp))
+                    .border(1.dp, if (selected) Jin.ember else Jin.hairline, RoundedCornerShape(5.dp)),
+                contentAlignment = Alignment.Center
+            ) { if (selected) Text("✓", fontSize = 11.sp, color = Jin.white) }
+            if (have) {
+                Text(
+                    "已导入", fontSize = 9.sp, color = Color(0xFF4F7F5B),
+                    modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 6.dp)
+                )
+            }
+        }
+        Spacer(Modifier.height(6.dp))
+        Text(
+            title, fontSize = 12.sp, lineHeight = 15.sp, color = if (have) Jin.inkSoft else Jin.ink,
+            maxLines = 2, overflow = TextOverflow.Ellipsis
+        )
+        Text(
+            if (item.size > 0) fmtSize(item.size) else "大小未知",
+            fontSize = 10.sp, color = Jin.inkFaint, maxLines = 1, overflow = TextOverflow.Ellipsis
+        )
     }
 }
 

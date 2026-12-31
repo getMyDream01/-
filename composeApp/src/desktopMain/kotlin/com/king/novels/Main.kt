@@ -167,70 +167,8 @@ actual object PdfPainter {
     actual fun forget() {}
 }
 
-actual fun pickBookFolder(onResult: (List<ImportedFile>) -> Unit) {
-    try {
-        val ch = java.awt.FileDialog(null as java.awt.Frame?, "选择书籍文件夹", java.awt.FileDialog.LOAD)
-        System.setProperty("apple.awt.fileDialogForDirectories", "true")
-        ch.isVisible = true
-        val dirName = ch.file ?: return onResult(emptyList())
-        val dir = java.io.File(ch.directory, dirName)
-        Prefs.put("folderTree", dir.absolutePath)
-        val out = ArrayList<ImportedFile>()
-        dir.walkTopDown().take(400).forEach { f ->
-            if (f.isFile && f.length() in 1..(60L * 1024 * 1024) &&
-                f.extension.lowercase() in BookParser.EXTS && out.size < 200
-            ) out.add(ImportedFile(f.name, f.readBytes()))
-        }
-        onResult(out)
-    } catch (e: Throwable) { onResult(emptyList()) }
-}
-actual fun refreshBookFolder(onResult: (List<ImportedFile>) -> Unit) {
-    // 桌面端没有「持久授权目录」，记上次挑过的路径，有就重扫一遍
-    try {
-        val last = Prefs.get("folderTree", "")
-        if (last.isBlank()) return onResult(emptyList())
-        val dir = java.io.File(last)
-        if (!dir.isDirectory) return onResult(emptyList())
-        val out = ArrayList<ImportedFile>()
-        dir.walkTopDown().take(400).forEach { f ->
-            if (f.isFile && f.length() in 1..(60L * 1024 * 1024) &&
-                f.extension.lowercase() in BookParser.EXTS && out.size < 200
-            ) out.add(ImportedFile(f.name, f.readBytes()))
-        }
-        onResult(out)
-    } catch (e: Throwable) { onResult(emptyList()) }
-}
-
-/** 桌面端：扫描用绝对路径当 uri，读的时候直接按路径读 */
-actual fun scanBookFolder(pick: Boolean, onResult: (List<ScanItem>, String) -> Unit) {
-    try {
-        if (pick) {
-            val ch = java.awt.FileDialog(null as java.awt.Frame?, "选择书籍文件夹", java.awt.FileDialog.LOAD)
-            System.setProperty("apple.awt.fileDialogForDirectories", "true")
-            ch.isVisible = true
-            val dirName = ch.file ?: return onResult(emptyList(), "")
-            val dir = java.io.File(ch.directory, dirName)
-            Prefs.put("folderTree", dir.absolutePath)
-        }
-        val last = Prefs.get("folderTree", "")
-        if (last.isBlank()) return onResult(emptyList(), "")
-        val dir = java.io.File(last)
-        if (!dir.isDirectory) return onResult(emptyList(), "")
-        val out = ArrayList<ScanItem>()
-        dir.walkTopDown().take(500).forEach { f ->
-            if (f.isFile && f.length() in 1..(80L * 1024 * 1024) &&
-                f.extension.lowercase() in BookParser.EXTS && out.size < 300
-            ) {
-                val rel = f.parentFile?.relativeTo(dir)?.path?.replace('\\', '/')?.takeIf { it != "." } ?: ""
-                out.add(ScanItem(f.absolutePath, f.name, f.length(), rel))
-            }
-        }
-        onResult(out, dir.name)
-    } catch (e: Throwable) { onResult(emptyList(), "") }
-}
-
-actual fun readScanItem(item: ScanItem): ByteArray? =
-    try { java.io.File(item.uri).readBytes() } catch (e: Throwable) { null }
+actual fun localizedCompare(a: String, b: String): Int =
+    a.lowercase().compareTo(b.lowercase())
 
 actual fun takeIncomingOpen(): ImportedFile? = null
 
@@ -240,6 +178,22 @@ actual fun unzipBytes(bytes: ByteArray): Map<String, ByteArray>? = try {
         var e = z.nextEntry
         while (e != null) {
             if (!e.isDirectory && out.size < 4000) out[e.name] = z.readBytes()
+            e = z.nextEntry
+        }
+    }
+    if (out.isEmpty()) null else out
+} catch (t: Throwable) { null }
+
+actual fun unzipEpubText(bytes: ByteArray): Map<String, ByteArray>? = try {
+    val out = HashMap<String, ByteArray>()
+    val textExt = setOf("xhtml", "html", "htm", "svg", "ncx", "opf", "xml")
+    java.util.zip.ZipInputStream(java.io.ByteArrayInputStream(bytes)).use { z ->
+        var e = z.nextEntry
+        while (e != null) {
+            if (!e.isDirectory) {
+                val ext = e.name.substringAfterLast('.', "").lowercase()
+                if (ext in textExt) out[e.name] = z.readBytes()
+            }
             e = z.nextEntry
         }
     }

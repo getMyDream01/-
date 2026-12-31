@@ -6,12 +6,20 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlin.math.abs
+import com.king.novels.mobi.MobiExtract
 
 @Serializable
 data class StoredChapter(val title: String, val body: String)
 
 @Serializable
-data class ChapterMeta(val title: String, val start: Int, val len: Int, val chars: Int = 0)
+data class ChapterMeta(
+    val title: String,
+    val start: Int = 0,
+    val len: Int = 0,
+    val chars: Int = 0,
+    /** epub/mobi 章定位：留盘原文件里的相对路径（可带 #锚点）；txt 留空走字节偏移 */
+    val href: String = ""
+)
 
 @Serializable
 data class StoredBook(
@@ -33,12 +41,20 @@ data class LibBook(
     val hasCover: Boolean = false,
     val author: String = "",   // 作者（可手改）
     val group: String = "",    // 所属分组 id，空 = 没分组
-    val src: String = ""       // 导入时的原始文件名，扫描页比对「已导入」用
+    val src: String = "",      // 导入时的原始文件名，扫描页比对「已导入」用
+    /** 懒加载留盘原文件相对路径（epub/mobi）；空 = 旧 body.txt 落盘格式 */
+    val srcRel: String = ""
 )
 
 /** 书架里的文件夹（分组） */
 @Serializable
-data class LibGroup(val id: String, val name: String, val createdAt: Long = 0L)
+data class LibGroup(
+    val id: String,
+    val name: String,
+    val createdAt: Long = 0L,
+    /** 位置：local=仅书架分类；rel:reading=授权目录·阅读相关；rel:download=授权目录·书籍下载 */
+    val location: String = "local"
+)
 
 @Serializable
 data class ReadProgress(
@@ -143,7 +159,16 @@ object Library {
             }
         }
         val sorted = when (shelfSort()) {
-            "title" -> list.sortedWith(compareBy({ it.title.trim() }, { it.id }))
+            "title", "titlePinyin" -> list.sortedWith(Comparator { a, b ->
+                val c = localizedCompare(a.title.trim(), b.title.trim())
+                if (c != 0) c else a.id.compareTo(b.id)
+            })
+            "authorPinyin" -> list.sortedWith(Comparator { a, b ->
+                val c = localizedCompare(a.author.trim(), b.author.trim())
+                if (c != 0) c else a.id.compareTo(b.id)
+            })
+            // 自定义：沿用编辑态拖拽保存的书架顺序（列表当前顺序即存储序）
+            "custom" -> list
             "added" -> list
             else -> list.sortedByDescending { progress(it.id)?.updatedAt ?: 0L }   // 最近读过的最前
         }
@@ -224,6 +249,35 @@ object Library {
         chapCache[ck]?.let { return@withContext it }
         val b = book(id) ?: return@withContext null
         if (b.kind == "local") {
+            // 懒加载书：原文件留盘，按目录 href 按需从 epub 取一章
+            if (b.srcRel.isNotBlank()) {
+                val idx = localIndex(id) ?: return@withContext null
+                val m = idx.getOrNull(index) ?: return@withContext null
+                if (m.href == COVER_CHAPTER_MARK) {
+                    val r = RChap(index, BookParser.repairStored(m.title), COVER_CHAPTER_MARK)
+                    chapCache[ck] = r
+                    return@withContext r
+                }
+                val body = when {
+                    m.href.startsWith("idx:") -> {
+                        val out = mobiOut(id, b.srcRel) ?: return@withContext null
+                        val srcIdx = m.href.removePrefix("idx:").toIntOrNull() ?: index
+                        BookParser.mobiTocChapter(out, srcIdx)
+                    }
+                    m.href.startsWith("txt:") -> {
+                        val list = textParsedBook(id, b.src, b.srcRel) ?: return@withContext null
+                        val srcIdx = m.href.removePrefix("txt:").toIntOrNull() ?: index
+                        list.getOrNull(srcIdx)?.body ?: ""
+                    }
+                    else -> {
+                        val zip = epubZip(id, b.srcRel) ?: return@withContext null
+                        BookParser.epubChapterText(zip, m.href)
+                    }
+                }
+                val r = RChap(index, BookParser.repairStored(m.title), BookParser.repairStored(body))
+                chapCache[ck] = r
+                return@withContext r
+            }
             val idx = localIndex(id)
             val text = if (idx != null) localText(id) else null
             if (idx != null && text != null) {
@@ -258,6 +312,43 @@ object Library {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, RChap>?): Boolean = size > 8
     }
 
+    /** 懒加载书：留盘 epub 解压后的 zip（按书缓存，切书/清缓存时放掉） */
+    private var zipCacheId = ""
+    private var zipCache: Map<String, ByteArray>? = null
+
+    private fun epubZip(id: String, srcRel: String): Map<String, ByteArray>? {
+        if (id == zipCacheId) return zipCache
+        val bytes = fsReadBytes(srcRel) ?: return null
+        // 阅读期只解压正文文本条目，图片/字体/媒体不进内存，避免大包 OOM 后章节被误判失败
+        zipCache = unzipEpubText(bytes)
+        zipCacheId = id
+        return zipCache
+    }
+
+    /** 懒加载书：留盘 mobi 骨架解析结果（按书缓存，切书/清缓存时放掉） */
+    private var mobiCacheId = ""
+    private var mobiCache: MobiExtract.Out? = null
+
+    private fun mobiOut(id: String, srcRel: String): MobiExtract.Out? {
+        if (id == mobiCacheId) return mobiCache
+        val bytes = fsReadBytes(srcRel) ?: return null
+        mobiCache = MobiExtract.extract(bytes)
+        mobiCacheId = id
+        return mobiCache
+    }
+
+    /** 懒加载书：文本类整本解析结果（章节标题+正文，按书缓存，切书/清缓存时放掉） */
+    private var textParsedId = ""
+    private var textParsed: List<StoredChapter>? = null
+
+    private fun textParsedBook(id: String, fileName: String, srcRel: String): List<StoredChapter>? {
+        if (id == textParsedId) return textParsed
+        val bytes = fsReadBytes(srcRel) ?: return null
+        textParsed = BookParser.parse(fileName, bytes)?.chapters
+        textParsedId = id
+        return textParsed
+    }
+
     /** 「缓存清理」页要看的内存占用：章节几章、正文几份 */
     fun chapterCacheCount(): Int = chapCache.size
     fun textCacheCount(): Int = (if (textCache.isNotEmpty()) 1 else 0) + (if (textCache2.isNotEmpty()) 1 else 0)
@@ -268,6 +359,9 @@ object Library {
         textCacheId = ""; textCache = ""
         textCache2Id = ""; textCache2 = ""
         idxCacheId = ""; idxCache = null
+        zipCacheId = ""; zipCache = null
+        mobiCacheId = ""; mobiCache = null
+        textParsedId = ""; textParsed = null
         AppLog.i("cache", "清空章节/正文/目录内存缓存")
     }
 
@@ -524,6 +618,96 @@ object Library {
         }
     }
 
+    /**
+     * 懒加载目录导入的通用落盘：原文件留盘 src.<ext>，只写目录 index.json；封面单独存。
+     */
+    private fun saveTocBook(
+        doc: BookParser.TocDoc,
+        fileName: String,
+        ext: String,
+        bytes: ByteArray,
+        mode: DupMode,
+        onStage: (Float, String) -> Unit
+    ): Result<LibBook> {
+        val dupIds = dupIdsFor(fileName, doc.title)
+        val old = if (mode == DupMode.MERGE)
+            dupIds.firstOrNull()?.let { rid -> books().firstOrNull { it.id == rid } } else null
+        val id = old?.id ?: ("loc:" + abs(nowMillis()) + ":" + abs(fileName.hashCode()))
+        val keepTitle = if (mode == DupMode.COPY && dupIds.isNotEmpty()) copyTitle(doc.title) else doc.title
+        val key = keyOf(id)
+        val srcRel = "books/$key/src.$ext"
+        if (!fsWriteBytes(srcRel, bytes)) return Result.failure(Exception("原文件存不下"))
+        val meta = doc.entries.map { ChapterMeta(it.title, href = it.href) }
+        if (!fsWrite("books/$key/index.json", libJson.encodeToString(meta))) return Result.failure(Exception("目录存不下"))
+        // 旧格式残留清掉，避免被当成 body.txt 偏移链路读
+        fsDelete("books/$key/body.txt")
+        fsDelete("books/$key.json")
+        var coverRel = ""
+        doc.cover?.let { cv ->
+            val cext = when {
+                cv.size > 3 && cv[0] == 0xFF.toByte() && cv[1] == 0xD8.toByte() -> "jpg"
+                cv.size > 4 && cv[0] == 0x89.toByte() -> "png"
+                else -> "webp"
+            }
+            val rel = "covers/${key}.$cext"
+            if (fsWriteBytes(rel, cv)) coverRel = rel
+        }
+        val newBook = LibBook(
+            id, keepTitle, "local", "", meta.size, nowMillis(),
+            coverRel, coverRel.isNotBlank(), src = fileName, srcRel = srcRel
+        )
+        saveBooks(listOf(newBook) + books().filterNot { it.id == id })
+        if (mode == DupMode.MERGE) dupIds.drop(1).forEach { deleteBook(it) }
+        onStage(1f, "导入完成")
+        return Result.success(newBook)
+    }
+
+    /**
+     * epub 懒加载导入：原文件留盘 src.epub，只解析目录（标题 + 条目 href）与封面，正文翻开时按需从原文件解。
+     */
+    private fun importEpubToc(
+        fileName: String,
+        bytes: ByteArray,
+        mode: DupMode,
+        onStage: (Float, String) -> Unit
+    ): Result<LibBook> {
+        onStage(0.2f, "读取目录 ${bytes.size / 1024} KB")
+        val doc = BookParser.parseTocEpub(fileName, bytes)
+            ?: return Result.failure(Exception("这个 epub 读不出目录"))
+        onStage(0.7f, "目录 ${doc.entries.size} 章 · ${doc.title}")
+        return saveTocBook(doc, fileName, "epub", bytes, mode, onStage)
+    }
+
+    /**
+     * mobi/azw3 懒加载导入：骨架目录解析成功才走新链路；失败返回 null，由调用方回退旧 body.txt 落盘。
+     */
+    private fun importMobiToc(
+        fileName: String,
+        ext: String,
+        bytes: ByteArray,
+        mode: DupMode,
+        onStage: (Float, String) -> Unit
+    ): Result<LibBook>? {
+        val doc = BookParser.parseTocMobi(fileName, bytes) ?: return null
+        onStage(0.2f, "读取目录 ${bytes.size / 1024} KB")
+        onStage(0.7f, "目录 ${doc.entries.size} 章 · ${doc.title}")
+        return saveTocBook(doc, fileName, ext, bytes, mode, onStage)
+    }
+
+    /** 文本类（txt/md/rtf/html/fb2/docx）懒加载导入：整本解析结果阅读时按书缓存，不落 body.txt。 */
+    private fun importTextToc(
+        fileName: String,
+        ext: String,
+        bytes: ByteArray,
+        mode: DupMode,
+        onStage: (Float, String) -> Unit
+    ): Result<LibBook>? {
+        val doc = BookParser.parseTocTextLike(fileName, bytes) ?: return null
+        onStage(0.2f, "读取目录 ${bytes.size / 1024} KB")
+        onStage(0.7f, "目录 ${doc.entries.size} 章 · ${doc.title}")
+        return saveTocBook(doc, fileName, ext, bytes, mode, onStage)
+    }
+
     /** 导入任意格式：本机解析 epub/mobi/docx/txt/html…，连封面一起取出来 */
     fun importBook(
         fileName: String,
@@ -535,6 +719,14 @@ object Library {
         val ext0 = fileName.substringAfterLast('.', "").lowercase()
         if (ext0 == "pdf") return importPdf(fileName, bytes, mode, onStage)
         if (ext0 == "cbz") return importCbz(fileName, bytes, mode, onStage)
+        if (ext0 == "epub") return importEpubToc(fileName, bytes, mode, onStage)
+        if (ext0 in setOf("mobi", "azw", "azw3", "prc", "pdb")) {
+            importMobiToc(fileName, ext0, bytes, mode, onStage)?.let { return it }
+            // 骨架解析失败：落回旧的整本解析落盘链路
+        }
+        if (ext0 in setOf("txt", "text", "md", "markdown", "docx", "html", "htm", "xhtml", "fb2", "rtf")) {
+            importTextToc(fileName, ext0, bytes, mode, onStage)?.let { return it }
+        }
         onStage(0.05f, "读取文件 ${bytes.size / 1024} KB")
         val parsed = BookParser.parse(fileName, bytes)
             ?: return Result.failure(Exception("这个文件读不出正文"))
@@ -732,10 +924,12 @@ object Library {
     }
 
     fun deleteBook(id: String) {
+        val srcRel = book(id)?.srcRel.orEmpty()
         saveBooks(books().filter { it.id != id })
         fsDelete("books/${keyOf(id)}.json")
         fsDelete("books/${keyOf(id)}/index.json")
         fsDelete("books/${keyOf(id)}/body.txt")
+        if (srcRel.isNotBlank()) fsDelete(srcRel)
         Prefs.put("progress:$id", "")
         Prefs.put("imgKind:${keyOf(id)}", "")
         Prefs.put("imgPages:${keyOf(id)}", "")
@@ -781,12 +975,19 @@ object Library {
         return true
     }
 
-    /** 新建一个文件夹，把 ids 放进去 */
-    fun newGroup(name: String, ids: List<String>): LibGroup {
-        val g = LibGroup("grp:" + abs(nowMillis()), name.trim().ifBlank { "分组" }, nowMillis())
+    /** 新建一个文件夹，把 ids 放进去；location 见 LibGroup 注释 */
+    fun newGroup(name: String, ids: List<String>, location: String = "local"): LibGroup {
+        val g = LibGroup("grp:" + abs(nowMillis()), name.trim().ifBlank { "分组" }, nowMillis(), location)
         saveGroups(groups() + g)
         if (ids.isNotEmpty()) setGroup(ids, g.id)
         return g
+    }
+
+    /** 按名复用已有分组；没有才新建。返回对应分组。 */
+    fun ensureGroup(name: String, location: String = "local"): LibGroup {
+        val t = name.trim()
+        groups().firstOrNull { it.name == t }?.let { return it }
+        return newGroup(t, emptyList(), location)
     }
 
     fun renameGroup(gid: String, name: String) =

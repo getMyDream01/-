@@ -41,6 +41,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
@@ -61,6 +62,19 @@ fun Modifier.hideSheetOnPress(tip: () -> String = { "" }): Modifier = this.point
         SheetDrag.active = true
         waitForUpOrCancellation()
         SheetDrag.active = false
+    }
+}
+
+/**
+ * 带位移阈值的点按：快速横/竖滑超过 [slop] 不当作点击，避免列表被拖动误触跳转。
+ * 松手时按「落点—抬手位置」直接比对，不依赖中间 Move 事件是否被批量分发。
+ */
+fun Modifier.thresholdTap(slop: Dp = 24.dp, onClick: () -> Unit): Modifier = this.pointerInput(slop) {
+    val slopPx = slop.toPx()
+    awaitEachGesture {
+        val down = awaitFirstDown(requireUnconsumed = false)
+        val up = waitForUpOrCancellation()
+        if (up != null && (up.position - down.position).getDistance() <= slopPx) onClick()
     }
 }
 

@@ -587,11 +587,21 @@ private fun TopBarGlass(
     val bus = SettingsBus.version
     val barAlpha = (Prefs.get("menuAlpha", "100").toIntOrNull() ?: 100).coerceIn(45, 100) / 100f
     Box(modifier) {
-        if (Skin.dark) {
-            Box(Modifier.matchParentSize().background(
-                Color.Black.copy(alpha = 0.04f * barAlpha)
-            ))
-        }
+        // 轻玻璃感：只铺半透明薄色面，向下渐隐到透明。不采样整页 backdrop 做 RenderEffect 模糊，
+        // 那条离屏链路在 RenderThread 会 SIGSEGV（见经验记录）。
+        val bg = if (Skin.dark) Color.Black else Color.White
+        val base = if (Skin.dark) 0.12f else 0.60f
+        Box(
+            Modifier.matchParentSize().background(
+                Brush.verticalGradient(
+                    colors = listOf(
+                        bg.copy(alpha = base * barAlpha),
+                        bg.copy(alpha = base * barAlpha * 0.55f),
+                        Color.Transparent
+                    )
+                )
+            )
+        )
         actions()
     }
 }
@@ -691,8 +701,9 @@ private fun DockGlassBar(
             .onGloballyPositioned { coords.value = it }
     ) {
         val useGlass = glass && glassOk && backdrop != null && coords.value != null
-        // 半径跟「底栏模糊半径」走，强度滑块只影响糊的深浅（0 → 一点不糊）
-        val r = (blurRadiusDp.dp * 1.2f + 8.dp) * (0.5f + 0.5f * (blurLevel / 100f))
+        // 草稿 idleBlur=24px 为空闲基底模糊基准；强度滑块缩放深浅，半径滑块作额外倍率
+        val levelFactor = 0.5f + 0.5f * (blurLevel / 100f)
+        val radiusFactor = (blurRadiusDp / 10f).coerceIn(0.5f, 2f)
         if (useGlass) {
             /* 真·高斯模糊 + 边缘折光：把页面内容画进这个节点自己的图层，
                再用节点级 graphicsLayer{ renderEffect } 一次性"先糊、再折"。
@@ -712,7 +723,7 @@ private fun DockGlassBar(
                 }
                 val w = size.width
                 val h = size.height
-                val blurPx = r.toPx()
+                val blurPx = LIQUID_IDLE_BLUR_PX * levelFactor * radiusFactor
                 val key = (w * 5.1f + h * 2.7f) * 1000f + blurPx
                 if (key != blurKey.value) {
                     blurKey.value = key
@@ -829,9 +840,9 @@ private fun DockIconGlass(
     }
 }
 
-private const val PressedScaleX = 1.55f
-/** 按压高度按用户要求收 1/15：1.46 × 14/15 ≈ 1.363 */
-private const val PressedScaleY = 1.363f
+/** 按压胀开倍数：原生 78/56，再按草稿 scaleReduceFactor = 1 − 1/15 缩减，横竖同比例 */
+private const val PressedScaleX = PressedScale * LIQUID_SCALE_REDUCE
+private const val PressedScaleY = PressedScale * LIQUID_SCALE_REDUCE
 
 /**
  * 玻璃面：纸色半透明 + 顶部高光 + 1dp 细边。底栏、书架编辑操作条共用这一套，
@@ -906,7 +917,7 @@ fun DockGlyph(tab: Tab, color: Color, modifier: Modifier = Modifier.size(24.dp))
         val h = size.height
         val sw = 1.7.dp.toPx()
         when (tab) {
-            Tab.Read -> {
+            Tab.Shelf -> {
                 // 左页：从书脊往左摊开，上下两条边带一点弧度，像纸被压着
                 val left = Path().apply {
                     moveTo(w * 0.5f, h * 0.24f)
@@ -940,16 +951,20 @@ fun DockGlyph(tab: Tab, color: Color, modifier: Modifier = Modifier.size(24.dp))
                     style = Stroke(sw * 0.8f)
                 )
             }
-            Tab.Mine -> {
-                drawCircle(color, radius = w * 0.145f, center = Offset(w * 0.5f, h * 0.32f), style = Stroke(sw))
-                // 肩线：一条从左上垂下来、绕到右上的弧，两端留空不闭合
-                drawArc(
-                    color = color,
-                    startAngle = 180f, sweepAngle = 180f, useCenter = false,
-                    topLeft = Offset(w * 0.14f, h * 0.50f),
-                    size = Size(w * 0.72f, h * 0.52f),
-                    style = Stroke(sw)
-                )
+            Tab.Stats -> {
+                // 统计柱状图：三根高度递增的竖条，底沿对齐
+                val bw = w * 0.13f
+                val base = h * 0.78f
+                val bars = listOf(0.30f, 0.50f, 0.70f)
+                bars.forEachIndexed { i, bh ->
+                    val x = w * 0.22f + i * w * 0.28f
+                    drawRect(
+                        color,
+                        topLeft = Offset(x, base - h * bh),
+                        size = Size(bw, h * bh),
+                        style = Stroke(sw)
+                    )
+                }
             }
         }
     }
@@ -1182,16 +1197,30 @@ fun MdNavBar(
                     val key = (w * 7.3f + h * 3.1f) * 1000f + (p * 100f)
                     if (key != effectKey.value) {
                         effectKey.value = key
-                        lensEffect.value = glassLensEffect(
+                        // A.md 草稿镜头：椭圆 SDF 凸起 + 法线折射 + 三路色散 + 菲涅尔细高光；
+                        // 设备不支持 AGSL 时回退旧 Kyant 镜头，避免玻璃层变透明。
+                        val liquid = liquidDockEffect(
+                            LiquidDockSpec(
+                                widthPx = w,
+                                heightPx = h,
+                                bumpCenterXPx = w / 2f,
+                                bumpCenterYPx = h / 2f,
+                                bumpHeight = p * LIQUID_SCALE_REDUCE,
+                                bumpBandPx = with(dens) { LIQUID_BUMP_BAND_DP.dp.toPx() },
+                                bumpPullPx = with(dens) { LIQUID_BUMP_PULL_DP.dp.toPx() },
+                                isIdle = p < 0.01f,
+                                borderWidthPx = with(dens) { LIQUID_BORDER_WIDTH_DP.dp.toPx() }
+                            )
+                        )
+                        lensEffect.value = liquid ?: glassLensEffect(
                             GlassLens(
                                 widthPx = w,
                                 heightPx = h,
                                 radiusPx = h / 2f,
                                 refractionHeightPx = 10.dp.toPx() * p,
                                 refractionAmountPx = 13.dp.toPx() * p,
-                                /* 球里的页面保持锐利，不过高斯：用户要的就是尖字 + 彩边，
-                                   糊成柔影反而不像玻璃。 */
-                                blurPx = 0f,
+                                /* 球里的页面保持锐利，不过高斯：草稿 activeBlur=0，尖字 + 彩边 */
+                                blurPx = LIQUID_ACTIVE_BLUR_PX,
                                 dispersion = true,
                                 chromaticScale = 1f,
                                 padPx = 0f
@@ -1221,10 +1250,13 @@ fun MdNavBar(
                     // 读一次心跳：这一帧靠它重画，玻璃里的画面才是实时的
                     val tickNow = frameTick.value
                     if (tickNow < 0f) return@Canvas
-                    /* 球体本身：乳白 + 贴内壁一圈亮晕 + 底边内阴影。
-                       参考的 onDrawSurface 只补 3% 黑，那是浅色页面上的算法；
-                       深色页面上只补 3% 黑，球就成一块暗圆片，一点不像液体玻璃。 */
-                    drawRect(Color.White.copy(alpha = 0.05f * p))
+                    /* 球体本身：不填奶白（填白会把透明玻璃压成厚磨砂块）。
+                       照范例 onDrawSurface 只压一层极淡的明暗：浅色页 3% 黑、深色页 3% 白，
+                       通透感靠下面的折光 + 色散，不靠乳白托底。 */
+                    drawRect(
+                        if (Skin.dark) Color.White.copy(alpha = 0.03f * p)
+                        else Color.Black.copy(alpha = 0.03f * p)
+                    )
                 }
             }
 
@@ -1246,9 +1278,9 @@ fun MdNavBar(
                    按住时投影加深、往外扩，像被手指按起来的液体。 */
                 val lift = 0.5f + 0.5f * p
                 clipPath(body, clipOp = ClipOp.Difference) {
-                    for (i in 1..5) {
-                        val e = i * 2.0.dp.toPx() * lift
-                        val a = (0.075f - i * 0.0145f).coerceAtLeast(0f) * lift
+                    for (i in 1..3) {
+                        val e = i * 2.5.dp.toPx() * lift
+                        val a = (0.05f - i * 0.013f).coerceAtLeast(0f) * lift
                         drawPath(
                             capsule(
                                 -e, -e + 0.5.dp.toPx() * i * lift,
@@ -1291,48 +1323,15 @@ fun MdNavBar(
                         ),
                         size = size
                     )
-                    /* 玻璃楔口里那圈被"咬"住的亮环：紧贴边内 1.6dp，
-                       让折光带有个亮度托底，不然纯透明玻璃在深色页面上会糊成一块灰。 */
-                    if (glassActive) {
-                        drawPath(
-                            capsule(
-                                1.6.dp.toPx(), 1.6.dp.toPx(),
-                                size.width - 3.2.dp.toPx(), size.height - 3.2.dp.toPx()
-                            ),
-                            brush = Brush.verticalGradient(
-                                listOf(
-                                    Color.White.copy(alpha = 0.34f * p),
-                                    Color.White.copy(alpha = 0.10f * p),
-                                    Color.White.copy(alpha = 0.18f * p)
-                                ),
-                                startY = 0f, endY = size.height
-                            ),
-                            style = Stroke(width = 2.0.dp.toPx())
-                        )
-                    }
                 }
 
                 if (glassActive) {
-                    /* 球壁亮晕：往圆心方向淡出，贴着内壁最亮 —— 手工玻璃球那种厚度感 */
+                    /* 底边内阴影：球被按下去，下半部压一层很淡的暗，不再叠径向白晕（那层白是厚磨砂感的主要来源） */
                     clipPath(body) {
-                        drawPath(
-                            body,
-                            brush = Brush.radialGradient(
-                                colors = listOf(
-                                    Color.White.copy(alpha = 0f),
-                                    Color.White.copy(alpha = 0f),
-                                    Color.White.copy(alpha = 0.04f * p),
-                                    Color.White.copy(alpha = 0.16f * p)
-                                ),
-                                center = Offset(size.width * 0.5f, size.height * 0.5f),
-                                radius = size.height * 0.62f
-                            )
-                        )
-                        // 底边内阴影：球被按下去，下半部压着一层暗
                         drawRect(
                             brush = Brush.verticalGradient(
                                 0.55f to Color.Transparent,
-                                1f to Color.Black.copy(alpha = 0.10f * p)
+                                1f to Color.Black.copy(alpha = 0.05f * p)
                             ),
                             size = size
                         )
@@ -1340,25 +1339,17 @@ fun MdNavBar(
                 }
 
                 if (true) {
-                    /* 按住才有的镜面细节：左上斜向反光带 + 上沿那粒椭圆高光 */
+                    /* 按住才有的一道弱斜向反光；不再画顶部椭圆白斑 —— 范例只靠轮廓细高光，没有顶部亮斑，
+                       顶部那块白是按压球看着厚、发闷的另一处来源。 */
                     clipPath(body) {
                         drawRect(
                             brush = Brush.linearGradient(
-                                0f to Color.White.copy(alpha = 0.09f + 0.14f * p),
+                                0f to Color.White.copy(alpha = 0.05f + 0.07f * p),
                                 0.5f to Color.White.copy(alpha = 0f),
-                                1f to Color.White.copy(alpha = 0.03f + 0.05f * p),
+                                1f to Color.White.copy(alpha = 0.02f + 0.03f * p),
                                 start = Offset(0f, 0f),
                                 end = Offset(size.width, size.height)
                             )
-                        )
-                        drawOval(
-                            brush = Brush.radialGradient(
-                                colors = listOf(Color.White.copy(alpha = 0.10f + 0.45f * p), Color.Transparent),
-                                center = Offset(size.width * 0.5f, size.height * 0.06f),
-                                radius = size.width * 0.30f
-                            ),
-                            topLeft = Offset(size.width * 0.22f, 0f),
-                            size = Size(size.width * 0.56f, size.height * 0.16f)
                         )
                     }
 
@@ -1394,8 +1385,8 @@ fun MdNavBar(
                     body,
                     brush = Brush.verticalGradient(
                         listOf(
-                            Color.White.copy(alpha = 0.16f + 0.55f * p),
-                            Color.White.copy(alpha = 0.10f + 0.10f * p),
+                            Color.White.copy(alpha = 0.16f + 0.35f * p),
+                            Color.White.copy(alpha = 0.10f + 0.08f * p),
                             Color.White.copy(alpha = 0.04f + 0.02f * p)
                         ),
                         startY = 0f, endY = size.height

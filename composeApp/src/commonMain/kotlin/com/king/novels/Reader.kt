@@ -22,7 +22,7 @@ import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.foundation.layout.offset
 import androidx.compose.material.icons.filled.ArrowBack
@@ -87,6 +87,43 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
+/**
+ * 阅读页共享状态持有对象。ReaderScreen 主闭包已达 dex 寄存器上限（269>255）触发 VerifyError，
+ * 把跨块可变状态整体收进普通类持有，主方法只留一个 holder 引用槽位；派生只读值与 effect 仍留在主方法。
+ * 重建键 = bookId + index，换书即整体重建，状态天然跨书隔离。
+ */
+private class ReaderHolder(bookId: String, index: Int, chapters: List<ChapterInfo>) {
+    val meta = mutableStateOf<List<ChapterInfo>>(Library.chapters(bookId).ifEmpty { chapters })
+    val cur = mutableIntStateOf(index)
+    val page = mutableIntStateOf(0)
+    val loaded = mutableStateMapOf<Int, RChap>()
+    val loadErr = mutableStateOf("")
+    val wantLast = mutableStateOf(false)
+    val pickSel = mutableStateOf<Pair<TxtSel, String>?>(null)
+    val selClear = mutableIntStateOf(0)
+    val titlePick = mutableStateOf<String?>(null)
+    val scrollPick = mutableStateOf<Triple<Int, Int, String>?>(null)
+    val chrome = mutableStateOf(false)
+    val sizePx = mutableStateOf(IntSize(1, 1))
+    val percent = mutableFloatStateOf(Stats.progressOf(bookId, index) ?: 0f)
+    val turnTick = mutableIntStateOf(0)
+    val turnDir = mutableIntStateOf(1)
+    val markVer = mutableIntStateOf(0)
+    val showMarks = mutableStateOf(false)
+    val showSearch = mutableStateOf(false)
+    val searchInit = mutableStateOf<String?>(null)
+    val seek = mutableStateOf<Float?>(null)
+    val retry = mutableIntStateOf(0)
+    val lastRetry = mutableIntStateOf(0)
+    val ttsBoard = mutableStateOf(false)
+    val tip = mutableStateOf("")
+    val tipTick = mutableIntStateOf(0)
+    val showLinks = mutableStateOf(false)
+    val showChapters = mutableStateOf(false)
+    val pullTo = mutableFloatStateOf(0f)
+    val pulling = mutableStateOf(false)
+}
+
 @Serializable
 data class RChap(val index: Int, val title: String, val body: String)
 
@@ -138,8 +175,8 @@ private fun PullRibbon(pull: Float, hot: Boolean, paper: Color, ribbonColor: Col
  */
 @Composable
 private fun PageBookmarkRibbon(color: Color) {
-    // 从状态栏下面开始垂，别糊到时间电量和页码上
-    androidx.compose.foundation.Canvas(Modifier.fillMaxSize().statusBarsPadding()) {
+    // 绶带贴着屏幕顶沿垂下来，跟下拉手势里那条绶带同一个位置
+    androidx.compose.foundation.Canvas(Modifier.fillMaxSize()) {
         val bw = 30.dp.toPx()
         val bh = 44.dp.toPx()
         val cx = (size.width - 20f - bw / 2f).coerceAtLeast(bw / 2f)
@@ -305,53 +342,18 @@ fun ReaderScreen(
 ) {
     val scope = rememberCoroutineScope()
     val measurer = rememberTextMeasurer()
-    var meta by remember(bookId) { mutableStateOf(Library.chapters(bookId).ifEmpty { chapters }) }
-    var cur by remember(bookId, index) { mutableIntStateOf(index) }
-    var page by remember(bookId) { mutableIntStateOf(0) }
-    val loaded = remember(bookId) { mutableStateMapOf<Int, RChap>() }
-    var loadErr by remember(bookId) { mutableStateOf("") }
-    // 往回翻跨章时，新章要落在「最后一页」；用一次性标记，别用 Int.MAX_VALUE 这种哨兵
-    var wantLast by remember(bookId) { mutableStateOf(false) }
-    // 长按正文取到的行：页码 + 页内行号，选标签或查词都在这个弹窗里做
-    var pickSel by remember(bookId) { mutableStateOf<Pair<TxtSel, String>?>(null) }
-    // 收掉动作卡时把页内选区一起清掉（点空白关闭）
-    var selClear by remember(bookId) { mutableIntStateOf(0) }
-    // 长按章首大标题：标题不是正文行，单独记一下被选中的标题文字
-    var titlePick by remember(bookId) { mutableStateOf<String?>(null) }
+    val h = remember(bookId, index) { ReaderHolder(bookId, index, chapters) }
     // 换页换章就把标题选中态收掉，别挂到下一页上
-    LaunchedEffect(page, cur) { titlePick = null }
-    // 卷轴模式长按取到的段：章号 + 段序号 + 段原文
-    var scrollPick by remember(bookId) { mutableStateOf<Triple<Int, Int, String>?>(null) }
-    var chrome by remember { mutableStateOf(false) }
-    var sizePx by remember { mutableStateOf(IntSize(1, 1)) }
-    var percent by remember(bookId) { mutableFloatStateOf(Stats.progressOf(bookId, index) ?: 0f) }
-    var label by remember { mutableStateOf("") }
-    // 音量键 / 自动翻页：把 turnTick 加一，PagedReader 就照着 turnDir 翻一页（走正常动画）
-    var turnTick by remember { mutableIntStateOf(0) }
-    var turnDir by remember { mutableIntStateOf(1) }
-    // 书签：加删之后换个版本号，顶栏那枚图标和底部计数立刻跟着变
-    var markVer by remember(bookId) { mutableIntStateOf(0) }
-    var showMarks by remember { mutableStateOf(false) }
-    var showSearch by remember { mutableStateOf(false) }
-    // 从长按正文「搜索」进来时带进搜索框的词，关掉弹窗就清掉
-    var searchInit by remember { mutableStateOf<String?>(null) }
-    // 搜索 / 书签跳过来时先记下「章内比例」，等这一章排好版再落到对应页
-    var seek by remember(bookId) { mutableStateOf<Float?>(null) }
-    // 加载失败的重试：retry 一加就清缓存重读这一章
-    var retry by remember(bookId) { mutableIntStateOf(0) }
-    var lastRetry by remember(bookId) { mutableIntStateOf(0) }
+    LaunchedEffect(h.page.value, h.cur.value) { h.titlePick.value = null }
     // 听书与「切图页（漫画）」：两个圆钮就在底部面板上方
     // 朗读的状态不在这一页里：它挂在 Read 上，人退出阅读页还在念（播放页能看到）
     val ttsOn = Read.on && Read.bookId == bookId
-    var ttsBoard by remember { mutableStateOf(false) }
-    var ttsVoiceList by remember { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
-    var rateTick by remember { mutableIntStateOf(0) }
-    var tip by remember { mutableStateOf("") }
-    var tipTick by remember { mutableIntStateOf(0) }
-    LaunchedEffect(tipTick) {
-        if (tip.isEmpty()) return@LaunchedEffect
+    // 目录/书签/搜索/听书板这些从底部弹起的浮层任一开着：正文手势要锁，别穿透翻页/切菜单
+    val panelUp = h.showChapters.value || h.showMarks.value || h.showSearch.value || h.ttsBoard.value
+    LaunchedEffect(h.tipTick.value) {
+        if (h.tip.value.isEmpty()) return@LaunchedEffect
         delay(2400)
-        tip = ""
+        h.tip.value = ""
     }
     DisposableEffect(Unit) {
         onDispose {
@@ -392,10 +394,10 @@ fun ReaderScreen(
     }
     val insetTop = barTop
     val insetBottom = barBottom
-    val metrics = remember(sizePx, settings, insetTop, insetBottom) {
-        pageMetrics(settings, sizePx, density, insetTop, insetBottom)
+    val metrics = remember(h.sizePx.value, settings, insetTop, insetBottom) {
+        pageMetrics(settings, h.sizePx.value, density, insetTop, insetBottom)
     }
-    val chapter = loaded[cur]
+    val chapter = h.loaded[h.cur.value]
     // 排版结果按「章号 + 排版参数」缓存：跨章翻页落定那一帧直接拿排好的页，
     // 不用再花几十毫秒重排整章（重排就是那一闪的来源）。key 带 bookId：切到另一本书
     // 旧排版不能带过来，否则同章号会串上一本排好的页
@@ -409,26 +411,25 @@ fun ReaderScreen(
         return ps
     }
     val pages = remember(chapter, metrics, settings.hashCode()) {
-        if (chapter == null) emptyList() else laidOut(cur, chapter)
+        if (chapter == null) emptyList() else laidOut(h.cur.value, chapter)
     }
     // 章界那两页：翻到本章最后一页时，把下一章第一页排出来当「新页」；
     // 翻到本章第一页时同理取上一章最后一页。只在站到头尾那一页才算，平时不花这笔排版
-    val edgeNextPage = remember(cur, pages.size, page, metrics, settings.hashCode(), loaded.size) {
-        if (pages.isNotEmpty() && page >= pages.lastIndex && cur < meta.lastIndex) {
-            loaded[cur + 1]?.let { c -> laidOut(cur + 1, c).firstOrNull() }
+    val edgeNextPage = remember(h.cur.value, pages.size, h.page.value, metrics, settings.hashCode(), h.loaded.size) {
+        if (pages.isNotEmpty() && h.page.value >= pages.lastIndex && h.cur.value < h.meta.value.lastIndex) {
+            h.loaded[h.cur.value + 1]?.let { c -> laidOut(h.cur.value + 1, c).firstOrNull() }
         } else null
     }
-    val edgePrevPage = remember(cur, pages.size, page, metrics, settings.hashCode(), loaded.size) {
-        if (page <= 0 && cur > 0) {
-            loaded[cur - 1]?.let { c -> laidOut(cur - 1, c).lastOrNull() }
+    val edgePrevPage = remember(h.cur.value, pages.size, h.page.value, metrics, settings.hashCode(), h.loaded.size) {
+        if (h.page.value <= 0 && h.cur.value > 0) {
+            h.loaded[h.cur.value - 1]?.let { c -> laidOut(h.cur.value - 1, c).lastOrNull() }
         } else null
     }
     // 超链接：本页（或整章）出现的网址，点一下用系统浏览器打开
-    var showLinks by remember { mutableStateOf(false) }
     val uriHandler = androidx.compose.ui.platform.LocalUriHandler.current
-    val pageLinks = remember(chapter, page, pages, settings.pageMode) {
+    val pageLinks = remember(chapter, h.page.value, pages, settings.pageMode) {
         val t = if (settings.pageMode == "scroll" || pages.isEmpty()) chapter?.body.orEmpty()
-        else pages.getOrNull(page)?.let { pageText(it) }.orEmpty()
+        else pages.getOrNull(h.page.value)?.let { pageText(it) }.orEmpty()
         Regex("https?://[^\\s\\u3000（）()「」，。；、]+")
             .findAll(t).map { it.value }.distinct().take(40).toList()
     }
@@ -437,113 +438,113 @@ fun ReaderScreen(
     val listenBook = remember(bookId) { cleanTitle(Library.book(bookId)?.title ?: "") }
 
     // 排版好了就把分页交给朗读器：它按行切句、算高亮行区间；改字号边距会再交一次
-    LaunchedEffect(pages, cur, meta.size) {
-        if (Read.on && Read.bookId == bookId && Read.chapter == cur && pages.isNotEmpty()) {
-            Read.bindPages(pages, page)
+    LaunchedEffect(pages, h.cur.value, h.meta.value.size) {
+        if (Read.on && Read.bookId == bookId && Read.chapter == h.cur.value && pages.isNotEmpty()) {
+            Read.bindPages(pages, h.page.value)
         }
     }
     // 朗读器翻页 / 换章：阅读页跟着走，读到的字才在眼前
     LaunchedEffect(Read.chapter, Read.page, pages.size, Read.on) {
         if (!Read.on || Read.bookId != bookId) return@LaunchedEffect
-        if (Read.chapter != cur) {
-            if (loaded[Read.chapter] == null) {
-                runCatching { Library.chapter(bookId, Read.chapter) }.getOrNull()?.let { loaded[it.index] = it }
+        if (Read.chapter != h.cur.value) {
+            if (h.loaded[Read.chapter] == null) {
+                runCatching { Library.chapter(bookId, Read.chapter) }.getOrNull()?.let { h.loaded[it.index] = it }
             }
-            cur = Read.chapter
-            page = 0
+            h.cur.value = Read.chapter
+            h.page.value = 0
             return@LaunchedEffect
         }
-        if (Read.page in 0 until pages.size && Read.page != page) page = Read.page
+        if (Read.page in 0 until pages.size && Read.page != h.page.value) h.page.value = Read.page
     }
 
     // 打开时：先按本机进度续页（同步、不碰网络），电脑上的进度晚点再问
     LaunchedEffect(bookId) {
         val localP = Library.progress(bookId)
-        cur = index
-        page = if (localP != null && localP.chapter == index) localP.page else 0
+        h.cur.value = index
+        h.page.value = if (localP != null && localP.chapter == index) localP.page else 0
         // 先把「这一章」读出来上屏，别等前后几章都读完才显示第一页（那就是白屏）
         val t0 = nowMillis()
-        if (loaded[cur] == null) {
-            val c = Library.chapter(bookId, cur)
+        if (h.loaded[h.cur.value] == null) {
+            val c = runCatching { Library.chapter(bookId, h.cur.value) }.getOrNull()
             if (c == null) {
-                loadErr = "这一章读取失败，检查本地文件或电脑服务"
-                AppLog.i("reader", "加载失败 book=$bookId ch=$cur")
-            } else loaded[cur] = c
+                h.loadErr.value = "这一章读取失败，检查本地文件或电脑服务"
+                AppLog.i("reader", "加载失败 book=$bookId ch=${h.cur.value}")
+            } else h.loaded[h.cur.value] = c
         }
-        if (meta.isEmpty()) meta = Library.fetchChapters(bookId)
-        AppLog.i("reader", "打开 book=$bookId ch=$cur 目录=${meta.size} 首章=${nowMillis() - t0}ms")
+        if (h.meta.value.isEmpty()) h.meta.value = Library.fetchChapters(bookId)
+        AppLog.i("reader", "打开 book=$bookId ch=${h.cur.value} 目录=${h.meta.value.size} 首章=${nowMillis() - t0}ms")
         Stats.addSeconds(0)
     }
 
     // 换章：当前章先同步读出（一缺章就是白屏），前后几章按「由近及远」补，
     // 先 cur±1 再 cur±2……这样往回翻的那一章永远是最早备好的
-    LaunchedEffect(cur, meta.size, settings.pageMode, retry) {
+    LaunchedEffect(h.cur.value, h.meta.value.size, settings.pageMode, h.retry.value) {
         // 点了「重试」：把这一章的缓存和错误信息清掉，目录也重新问一次
-        if (retry != lastRetry) {
-            lastRetry = retry
-            loadErr = ""
-            loaded.remove(cur)
+        if (h.retry.value != h.lastRetry.value) {
+            h.lastRetry.value = h.retry.value
+            h.loadErr.value = ""
+            h.loaded.remove(h.cur.value)
             val m = Library.fetchChapters(bookId)
-            if (m.isNotEmpty()) meta = m
-            AppLog.i("reader", "重试 ch=$cur 目录=${meta.size}")
+            if (m.isNotEmpty()) h.meta.value = m
+            AppLog.i("reader", "重试 ch=${h.cur.value} 目录=${h.meta.value.size}")
         }
-        if (loaded[cur] == null) {
-            Library.chapter(bookId, cur)?.let { loaded[cur] = it }
-            if (loaded[cur] == null) {
-                loadErr = "第 ${cur + 1} 章读取失败，检查本地文件或电脑服务"
-                AppLog.i("reader", "当前章缺失 book=$bookId ch=$cur")
+        if (h.loaded[h.cur.value] == null) {
+            runCatching { Library.chapter(bookId, h.cur.value) }.getOrNull()?.let { h.loaded[h.cur.value] = it }
+            if (h.loaded[h.cur.value] == null) {
+                h.loadErr.value = "第 ${h.cur.value + 1} 章读取失败，检查本地文件或电脑服务"
+                AppLog.i("reader", "当前章缺失 book=$bookId ch=${h.cur.value}")
             }
-        } else if (loadErr.startsWith("第 ")) loadErr = ""
-        if (meta.isEmpty()) meta = Library.fetchChapters(bookId)
+        } else if (h.loadErr.value.startsWith("第 ")) h.loadErr.value = ""
+        if (h.meta.value.isEmpty()) h.meta.value = Library.fetchChapters(bookId)
         val pre = prefetchCount()
         for (d in 1..pre) {
-            for (i in intArrayOf(cur + d, cur - d)) {
-                if (i in 0 until meta.size && loaded[i] == null) {
-                    Library.chapter(bookId, i)?.let { loaded[i] = it }
+            for (i in intArrayOf(h.cur.value + d, h.cur.value - d)) {
+                if (i in 0 until h.meta.value.size && h.loaded[i] == null) {
+                    Library.chapter(bookId, i)?.let { h.loaded[i] = it }
                     yield()
                 }
             }
         }
-        AppLog.i("reader", "预取 ch=$cur ±$pre 已备=${loaded.size} 目录=${meta.size}")
+        AppLog.i("reader", "预取 ch=${h.cur.value} ±$pre 已备=${h.loaded.size} 目录=${h.meta.value.size}")
     }
 
     // 跨章时页号必须重新落位：往前翻落最后一页，往后翻落第一页。
     // 键里带上 chapter，不然新章页数和旧章一样时这里根本不会重跑，页号就卡在越界值上 —— 白屏就是这么来的
-    LaunchedEffect(chapter, pages.size, wantLast) {
-        if (wantLast && pages.isNotEmpty()) {
-            page = pages.lastIndex
-            wantLast = false
-            AppLog.i("reader", "跨章往回 ch=$cur 落末页 ${page + 1}/${pages.size}")
-        } else if (page > pages.lastIndex) {
-            page = pages.lastIndex.coerceAtLeast(0)
+    LaunchedEffect(chapter, pages.size, h.wantLast.value) {
+        if (h.wantLast.value && pages.isNotEmpty()) {
+            h.page.value = pages.lastIndex
+            h.wantLast.value = false
+            AppLog.i("reader", "跨章往回 ch=${h.cur.value} 落末页 ${h.page.value + 1}/${pages.size}")
+        } else if (h.page.value > pages.lastIndex) {
+            h.page.value = pages.lastIndex.coerceAtLeast(0)
         }
     }
 
     // 搜索 / 书签跳过来：按章内比例算页号。排版一变（字号、边距）比例也不会跑偏
     // 键里带上 chapter：换章后页数和上一章一样时，这个 effect 不然根本不会重跑，跳转就落空
-    LaunchedEffect(cur, chapter, pages.size, seek) {
-        val f = seek ?: return@LaunchedEffect
+    LaunchedEffect(h.cur.value, chapter, pages.size, h.seek.value) {
+        val f = h.seek.value ?: return@LaunchedEffect
         if (pages.isEmpty()) return@LaunchedEffect
         val target = (f * pages.lastIndex).roundToInt().coerceIn(0, pages.lastIndex)
-        page = target
-        seek = null
-        AppLog.i("reader", "跳定位 ch=$cur frac=${(f * 100).toInt()}% → 第 ${target + 1} 页")
+        h.page.value = target
+        h.seek.value = null
+        AppLog.i("reader", "跳定位 ch=${h.cur.value} frac=${(f * 100).toInt()}% → 第 ${target + 1} 页")
     }
 
     // 当前页在第几成（书签、搜索结果都用这个当位置标记）：分母用 lastIndex，
     // 跟上面对跳转的算法（f * lastIndex）保持一致，来回存取才不漂
-    val curFrac = if (pages.size <= 1) 0f else page.toFloat() / pages.lastIndex.toFloat()
-    val marks = remember(bookId, markVer) { Marks.list(bookId) }
-    val markedHere = marks.any { it.chapter == cur && abs(it.frac - curFrac) < 0.03f }
+    val curFrac = if (pages.size <= 1) 0f else h.page.value.toFloat() / pages.lastIndex.toFloat()
+    val marks = remember(bookId, h.markVer.value) { Marks.list(bookId) }
+    val markedHere = marks.any { it.chapter == h.cur.value && abs(it.frac - curFrac) < 0.03f }
 
     fun jumpTo(ch: Int, frac: Float) {
         val f = frac.coerceIn(0f, 1f)
-        if (ch == cur) {
-            if (pages.isNotEmpty()) page = (f * pages.lastIndex).roundToInt().coerceIn(0, pages.lastIndex)
+        if (ch == h.cur.value) {
+            if (pages.isNotEmpty()) h.page.value = (f * pages.lastIndex).roundToInt().coerceIn(0, pages.lastIndex)
             AppLog.i("reader", "章内跳 ch=$ch frac=${(f * 100).toInt()}%")
         } else {
-            seek = f
-            cur = ch
+            h.seek.value = f
+            h.cur.value = ch
         }
     }
 
@@ -551,16 +552,16 @@ fun ReaderScreen(
     // 面板（设置/目录/朗读浮层）展开时不接管，音量键老老实实去调音量
     val volumeOn by rememberUpdatedState(settings.volumeTurn)
     // 面板展开就把音量键让回系统（Activity 那边看到 letSystemHandle 就不吃按键）
-    SideEffect { HardKeys.letSystemHandle = chrome }
+    SideEffect { HardKeys.letSystemHandle = h.chrome.value }
     DisposableEffect(Unit) {
         HardKeys.onTurn = { d ->
-            if (volumeOn && !chrome) {
+            if (volumeOn && !h.chrome.value) {
                 if (settings.pageMode == "scroll") {
-                    if (d > 0) { if (cur < meta.lastIndex) onGo(cur + 1) }
-                    else { if (cur > 0) onGo(cur - 1) }
+                    if (d > 0) { if (h.cur.value < h.meta.value.lastIndex) onGo(h.cur.value + 1) }
+                    else { if (h.cur.value > 0) onGo(h.cur.value - 1) }
                 } else {
-                    turnDir = d
-                    turnTick++
+                    h.turnDir.value = d
+                    h.turnTick.value++
                 }
             }
         }
@@ -568,36 +569,35 @@ fun ReaderScreen(
     }
 
     // 自动翻页：不在菜单态、不是滚动模式的时，按间隔踢一下
-    LaunchedEffect(settings.autoTurn, settings.autoTurnSec, chrome, cur, page, pages.size, settings.pageMode) {
-        if (!settings.autoTurn || chrome) return@LaunchedEffect
+    LaunchedEffect(settings.autoTurn, settings.autoTurnSec, h.chrome.value, h.cur.value, h.page.value, pages.size, settings.pageMode) {
+        if (!settings.autoTurn || h.chrome.value) return@LaunchedEffect
         if (settings.pageMode == "scroll") return@LaunchedEffect
         if (pages.isEmpty()) return@LaunchedEffect
-        if (page >= pages.lastIndex && cur >= meta.lastIndex) return@LaunchedEffect
+        if (h.page.value >= pages.lastIndex && h.cur.value >= h.meta.value.lastIndex) return@LaunchedEffect
         kotlinx.coroutines.delay((settings.autoTurnSec.coerceIn(2f, 30f) * 1000f).toLong())
-        turnDir = 1
-        turnTick++
-        AppLog.i("reader", "自动翻页 tick ch=$cur p=${page + 1}/${pages.size}")
+        h.turnDir.value = 1
+        h.turnTick.value++
+        AppLog.i("reader", "自动翻页 tick ch=${h.cur.value} p=${h.page.value + 1}/${pages.size}")
     }
 
-    LaunchedEffect(cur, page, pages.size, meta.size) {
-        percent = ((cur + (page + 1f) / pages.size.coerceAtLeast(1)) / meta.size.coerceAtLeast(1)).coerceIn(0f, 1f)
+    LaunchedEffect(h.cur.value, h.page.value, pages.size, h.meta.value.size) {
+        h.percent.value = ((h.cur.value + (h.page.value + 1f) / pages.size.coerceAtLeast(1)) / h.meta.value.size.coerceAtLeast(1)).coerceIn(0f, 1f)
         // 人自己翻页/跳章时，朗读器跟着从这一页头一句开始念
-        if (Read.on && Read.bookId == bookId && (Read.chapter != cur || Read.page != page)) {
-            Read.seek(cur, chapter?.title ?: meta.getOrNull(cur)?.title ?: "", page, pages)
+        if (Read.on && Read.bookId == bookId && (Read.chapter != h.cur.value || Read.page != h.page.value)) {
+            Read.seek(h.cur.value, chapter?.title ?: h.meta.value.getOrNull(h.cur.value)?.title ?: "", h.page.value, pages)
         }
-        label = "第 ${page + 1}/${pages.size.coerceAtLeast(1)} 页 · 第 ${cur + 1} 章"
         val p = ReadProgress(
-            bookId = bookId, chapter = cur, page = page, pageCount = pages.size,
-            percent = percent, updatedAt = nowMillis(), title = chapter?.title ?: ""
+            bookId = bookId, chapter = h.cur.value, page = h.page.value, pageCount = pages.size,
+            percent = h.percent.value, updatedAt = nowMillis(), title = chapter?.title ?: ""
         )
         Library.saveProgress(p)
     }
 
     // 退出阅读页时把进度落盘
-    val curS = rememberUpdatedState(cur)
-    val pageS = rememberUpdatedState(page)
+    val curS = rememberUpdatedState(h.cur.value)
+    val pageS = rememberUpdatedState(h.page.value)
     val pagesS = rememberUpdatedState(pages.size)
-    val pctS = rememberUpdatedState(percent)
+    val pctS = rememberUpdatedState(h.percent.value)
     DisposableEffect(bookId) {
         onDispose {
             val p = ReadProgress(bookId, curS.value, pageS.value, pagesS.value, pctS.value, nowMillis(), "")
@@ -618,17 +618,14 @@ fun ReaderScreen(
     val bgFilter = remember(settings.bgGray) {
         if (settings.bgGray <= 0.01f) null else ColorFilter.colorMatrix(grayMatrix(settings.bgGray))
     }
-    val title = chapter?.title ?: meta.getOrNull(cur)?.title ?: "读取中…"
-    val bookName = cleanTitle(Library.book(bookId)?.title ?: meta.firstOrNull()?.title ?: "")
-    var showChapters by remember { mutableStateOf(false) }
+    val title = chapter?.title ?: h.meta.value.getOrNull(h.cur.value)?.title ?: "读取中…"
+    val bookName = cleanTitle(Library.book(bookId)?.title ?: h.meta.value.firstOrNull()?.title ?: "")
 
     // 下拉正文：整块阅读区跟着往下走，一条书签绶带从顶沿一起垂下来，
     // 松手回位；拉过一半就加/取消这一页的书签（照参考项目的下拉加书签）
-    var pullTo by remember { mutableFloatStateOf(0f) }
-    var pulling by remember { mutableStateOf(false) }
     val pull by animateFloatAsState(
-        targetValue = pullTo,
-        animationSpec = tween(if (pulling) 0 else 240),
+        targetValue = h.pullTo.value,
+        animationSpec = tween(if (h.pulling.value) 0 else 240),
         label = "pullDown"
     )
     val pullNeed = with(density) { 26.dp.toPx() }
@@ -638,41 +635,49 @@ fun ReaderScreen(
     val pagesNow = rememberUpdatedState(pages)
     fun flipMarkHere() {
         val ps = pagesNow.value
-        val frac = if (ps.size <= 1) 0f else page.toFloat() / ps.lastIndex.toFloat()
-        val snippet = ps.getOrNull(page)?.let { pageText(it) }?.lineSequence()
+        val frac = if (ps.size <= 1) 0f else h.page.value.toFloat() / ps.lastIndex.toFloat()
+        val snippet = ps.getOrNull(h.page.value)?.let { pageText(it) }?.lineSequence()
             ?.firstOrNull { it.isNotBlank() }?.trim()?.take(28).orEmpty()
         // 这里不能用组合期算出来的 markedHere：手势回调一直被第一帧的 lambda 持有，
         // 读到的是旧值，第二次下拉就会当成「还没加过」再加一条。每次都从本机重新读一遍。
-        val same = Marks.list(bookId).firstOrNull { it.chapter == cur && abs(it.frac - frac) < 0.03f }
+        val same = Marks.list(bookId).firstOrNull { it.chapter == h.cur.value && abs(it.frac - frac) < 0.03f }
         if (same != null) {
             Marks.remove(bookId, same.chapter, same.frac)
-            tip = "已取消这页的书签"; tipTick++
-            AppLog.i("mark", "下拉取消书签 ch=$cur frac=${(frac * 100).toInt()}%")
+            h.tip.value = "已取消这页的书签"; h.tipTick.value++
+            AppLog.i("mark", "下拉取消书签 ch=${h.cur.value} frac=${(frac * 100).toInt()}%")
         } else {
-            Marks.add(BookMark(book = bookId, chapter = cur, frac = frac,
-                title = ps.getOrNull(page)?.title ?: "", snippet = snippet))
-            tip = "已加书签 ch${cur + 1}"; tipTick++
-            AppLog.i("mark", "下拉加书签 ch=$cur frac=${(frac * 100).toInt()}%")
+            Marks.add(BookMark(book = bookId, chapter = h.cur.value, frac = frac,
+                title = ps.getOrNull(h.page.value)?.title ?: "", snippet = snippet))
+            h.tip.value = "已加书签 ch${h.cur.value + 1}"; h.tipTick.value++
+            AppLog.i("mark", "下拉加书签 ch=${h.cur.value} frac=${(frac * 100).toInt()}%")
         }
-        markVer++
+        h.markVer.value++
     }
 
+    // 上下滚动（卷轴）模式：纵向位移归滚动列表，不再挂下拉加书签手势，
+    // 否则向下滚动被误判成下拉绶带、拉过阈值就顺手加/删书签。下拉书签只在分页模式生效。
+    val isScrollMode = settings.pageMode == "scroll"
     Box(Modifier.fillMaxSize()) {
         // 绶带画在正文下层：正文下移多少，它就从顶沿垂下来多少
-        PullRibbon(pull, pullTo >= pullNeed, paper, emberOf(settings.theme))
+        if (!isScrollMode) {
+            PullRibbon(pull, h.pullTo.value >= pullNeed, paper, emberOf(settings.theme))
+        }
 
         Box(
             Modifier.fillMaxSize()
                 .graphicsLayer { translationY = pull }
-                .pullDownGesture(chrome, pullNeed, pullCap,
-                    onMove = { d -> PullBusy.on = true; pulling = true; pullTo = d },
-                    onEnd = { hit ->
-                        pulling = false
-                        pullTo = 0f
-                        PullBusy.on = false
-                        if (hit) flipMarkHere()
-                    })
-                .onSizeChanged { sizePx = it }
+                .then(
+                    if (!isScrollMode) Modifier.pullDownGesture(h.chrome.value, pullNeed, pullCap,
+                        onMove = { d -> PullBusy.on = true; h.pulling.value = true; h.pullTo.value = d },
+                        onEnd = { hit ->
+                            h.pulling.value = false
+                            h.pullTo.value = 0f
+                            PullBusy.on = false
+                            if (hit) flipMarkHere()
+                        })
+                    else Modifier
+                )
+                .onSizeChanged { h.sizePx.value = it }
         ) {
         Box(Modifier.fillMaxSize().background(paper))
         // 卷轴模式没有分页位图，纸纹铺在整块阅读区上；分页模式由页面位图自带，这层被盖住
@@ -689,78 +694,80 @@ fun ReaderScreen(
         }
 
         if (settings.pageMode == "scroll") {
-            val list = remember(cur, loaded.size, meta.size) {
-                loaded.keys.sorted().mapNotNull { loaded[it] }
+            val list = remember(h.cur.value, h.loaded.size, h.meta.value.size) {
+                h.loaded.keys.sorted().mapNotNull { h.loaded[it] }
             }
             ContinuousReader(
                 loaded = list, settings = settings, style = bodyStyle(settings),
-                onCurrent = { c -> cur = c },
+                onCurrent = { c -> h.cur.value = c },
                 onNeedNext = {
-                    val lastLoaded = loaded.keys.maxOrNull() ?: cur
-                    if (lastLoaded < meta.lastIndex) {
-                        scope.launch { Library.chapter(bookId, lastLoaded + 1)?.let { loaded[it.index] = it } }
+                    val lastLoaded = h.loaded.keys.maxOrNull() ?: h.cur.value
+                    if (lastLoaded < h.meta.value.lastIndex) {
+                        scope.launch { Library.chapter(bookId, lastLoaded + 1)?.let { h.loaded[it.index] = it } }
                     }
                 },
-                onToggle = { chrome = !chrome },
+                onToggle = { h.chrome.value = !h.chrome.value },
                 bookId = bookId,
-                onLongPress = { c, pi, txt -> scrollPick = Triple(c, pi, txt) },
-                panelOpen = chrome,
+                onLongPress = { c, pi, txt -> h.scrollPick.value = Triple(c, pi, txt) },
+                panelOpen = h.chrome.value,
+                floatingUp = panelUp,
                 insetTop = insetTop, insetBottom = insetBottom
             )
         } else {
             PagedReader(
-                bookTitle = cleanTitle(Library.book(bookId)?.title ?: meta.firstOrNull()?.title ?: ""),
-                chapter = chapter, pages = pages, page = page, bookId = bookId,
+                bookTitle = cleanTitle(Library.book(bookId)?.title ?: h.meta.value.firstOrNull()?.title ?: ""),
+                chapter = chapter, pages = pages, page = h.page.value, bookId = bookId,
                 edgeNext = edgeNextPage, edgePrev = edgePrevPage,
                 settings = settings, bg = bgBmp, battery = batteryPercent(),
-                onPage = { page = it },
+                onPage = { h.page.value = it },
                 onTurnPastEnd = {
-                    if (cur < meta.lastIndex) {
-                        cur += 1; page = 0
+                    if (h.cur.value < h.meta.value.lastIndex) {
+                        h.cur.value += 1; h.page.value = 0
                     } else {
                         scope.launch {
-                            meta = Library.fetchChapters(bookId).ifEmpty { meta }
-                            if (cur < meta.lastIndex) { cur += 1; page = 0 }
+                            h.meta.value = Library.fetchChapters(bookId).ifEmpty { h.meta.value }
+                            if (h.cur.value < h.meta.value.lastIndex) { h.cur.value += 1; h.page.value = 0 }
                         }
                     }
                 },
                 onTurnBeforeStart = {
-                    if (cur > 0) {
+                    if (h.cur.value > 0) {
                         // 换章和落页必须在同一帧里改完：先 cur-=1 再等 LaunchedEffect 补页号，
                         // 中间会露出上一章第 1 页一帧，看着就是闪一下
-                        val ci = cur - 1
-                        val prev = loaded[ci]
+                        val ci = h.cur.value - 1
+                        val prev = h.loaded[ci]
                         if (prev != null) {
-                            cur = ci
-                            page = laidOut(ci, prev).lastIndex.coerceAtLeast(0)
-                            wantLast = false
-                            AppLog.i("reader", "跨章往回 ch=$ci 落末页 ${page + 1}")
+                            h.cur.value = ci
+                            h.page.value = laidOut(ci, prev).lastIndex.coerceAtLeast(0)
+                            h.wantLast.value = false
+                            AppLog.i("reader", "跨章往回 ch=$ci 落末页 ${h.page.value + 1}")
                         } else {
-                            wantLast = true; cur = ci
+                            h.wantLast.value = true; h.cur.value = ci
                         }
                     }
                 },
-                onToggle = { chrome = !chrome },
-                panelOpen = chrome,
+                onToggle = { h.chrome.value = !h.chrome.value },
+                panelOpen = h.chrome.value,
+                floatingUp = panelUp,
                 onPickRange = { sel, txt ->
                     // 长按起选、拖着选一段，抬手才进菜单（阅读界面里可以关）
                     if (Prefs.get("selectText", "true").toBoolean() &&
                         (Prefs.get("lpTag", "true").toBoolean() || Prefs.get("lpWord", "true").toBoolean())
                     ) {
                         if (Prefs.get("hapticSelect", "false").toBoolean()) buzz(12)
-                        pickSel = Pair(sel, txt)
+                        h.pickSel.value = Pair(sel, txt)
                     }
                 },
                 onPickTitle = { t ->
                     // 长按章首标题：和大标题一起开动作条，选中态由下面那层淡底画
                     if (Prefs.get("selectText", "true").toBoolean()) {
                         if (Prefs.get("hapticSelect", "false").toBoolean()) buzz(12)
-                        pickSel = null
-                        titlePick = t
+                        h.pickSel.value = null
+                        h.titlePick.value = t
                     }
                 },
-                turnDir = turnDir,
-                clearTick = selClear,
+                turnDir = h.turnDir.value,
+                clearTick = h.selClear.value,
                 insetTop = insetTop, insetBottom = insetBottom,
                 modifier = Modifier.fillMaxSize()
             )
@@ -770,10 +777,10 @@ fun ReaderScreen(
         if (markedHere && pull <= 2f) PageBookmarkRibbon(emberOf(settings.theme))
 
         // 卷轴模式的页眉页脚：滚动没有「页」，页码槽改用章进度，其余槽位与分页一致
-        if (settings.pageMode == "scroll" && (settings.headerOn || settings.footerOn) && sizePx.height > 0) {
+        if (settings.pageMode == "scroll" && (settings.headerOn || settings.footerOn) && h.sizePx.value.height > 0) {
             val measurer2 = rememberTextMeasurer()
             androidx.compose.foundation.Canvas(Modifier.fillMaxSize()) {
-                val m = pageMetrics(settings, sizePx, density, insetTop, insetBottom)
+                val m = pageMetrics(settings, h.sizePx.value, density, insetTop, insetBottom)
                 fun tone(k: String): Float = when (k) {
                     "light" -> 0.32f
                     "deep" -> 0.78f
@@ -782,8 +789,8 @@ fun ReaderScreen(
                 fun put(kind: String): String = when (kind) {
                     "书名" -> bookName
                     "章节" -> chapter?.title ?: ""
-                    "页码" -> "${cur + 1}/${meta.size.coerceAtLeast(1)}"
-                    "进度" -> "${(percent * 100).toInt()}%"
+                    "页码" -> "${h.cur.value + 1}/${h.meta.value.size.coerceAtLeast(1)}"
+                    "进度" -> "${(h.percent.value * 100).toInt()}%"
                     "时间" -> nowHm()
                     "电量" -> batteryPercent().let { if (it >= 0) "$it%" else "" }
                     else -> ""
@@ -839,7 +846,7 @@ fun ReaderScreen(
         // 划线：长按拖选一段后打标签，画法按「我的 → 标签规则」里的颜色；
         // 只划了半句的就只铺到那几个字上，整行划的还是铺满一行
         if (settings.pageMode != "scroll") {
-            val pg = pages.getOrNull(page)
+            val pg = pages.getOrNull(h.page.value)
             if (pg != null && pg.lines.isNotEmpty()) {
                 val hlv = Regu.hlVersion
                 val marks = remember(pg, hlv) {
@@ -851,7 +858,7 @@ fun ReaderScreen(
                     m
                 }
                 if (marks.isNotEmpty()) {
-                    val body = remember(pg, settings, sizePx) {
+                    val body = remember(pg, settings, h.sizePx.value) {
                         pageLineLayouts(measurer, pg, settings, metrics, density, androidx.compose.ui.unit.LayoutDirection.Ltr)
                     }
                     androidx.compose.foundation.Canvas(Modifier.fillMaxSize()) {
@@ -922,9 +929,9 @@ fun ReaderScreen(
         // 听书选中：正在念的这一段整段压一条连续色带（番茄那种「被划到」），不再逐行切块。
         // 颜色可在朗读设置里换：朱红 / 暖橙 / 青绿 / 跟随主题
         if (settings.pageMode != "scroll" && Read.on && Read.bookId == bookId &&
-            Read.page == page && Read.lineEnd >= Read.lineStart
+            Read.page == h.page.value && Read.lineEnd >= Read.lineStart
         ) {
-            val pg = pages.getOrNull(page)
+            val pg = pages.getOrNull(h.page.value)
             if (pg != null && pg.lines.isNotEmpty()) {
                 val hlKey = Prefs.get("ttsHlColor", "ember")
                 val hl = when (hlKey) {
@@ -956,7 +963,7 @@ fun ReaderScreen(
 
         // 章还没到 / 正在排版的时候先给个加载态，别让整屏空白；封面章不排正文，也不转圈
         val blankChapter = chapter != null && (chapter.body.isBlank() || chapter.isCoverChapter())
-        if ((chapter == null || (pages.isEmpty() && !blankChapter)) && loadErr.isEmpty()) {
+        if ((chapter == null || (pages.isEmpty() && !blankChapter)) && h.loadErr.value.isEmpty()) {
             Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
                 CircularProgressIndicator(
                     modifier = Modifier.size(22.dp), strokeWidth = 2.dp,
@@ -964,30 +971,30 @@ fun ReaderScreen(
                 )
                 Spacer(Modifier.height(10.dp))
                 Text(
-                    if (chapter == null) "正在载入第 ${cur + 1} 章…" else "正在排版…",
+                    if (chapter == null) "正在载入第 ${h.cur.value + 1} 章…" else "正在排版…",
                     fontSize = 12.sp, color = ink.copy(alpha = 0.55f)
                 )
             }
         }
-        if (blankChapter && chapter?.isCoverChapter() != true && loadErr.isEmpty()) {
+        if (blankChapter && chapter?.isCoverChapter() != true && h.loadErr.value.isEmpty()) {
             Text("这一章没有正文，翻下一页试试", fontSize = 12.sp, color = ink.copy(alpha = 0.55f),
                 modifier = Modifier.align(Alignment.Center).padding(24.dp))
         }
 
-        if (loadErr.isNotEmpty()) {
+        if (h.loadErr.value.isNotEmpty()) {
             Column(
                 Modifier.align(Alignment.Center).padding(24.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                Text(loadErr, color = emberOf(settings.theme), fontSize = 13.sp, textAlign = TextAlign.Center)
+                Text(h.loadErr.value, color = emberOf(settings.theme), fontSize = 13.sp, textAlign = TextAlign.Center)
                 Spacer(Modifier.height(14.dp))
                 Box(
                     Modifier.background(ink.copy(alpha = 0.07f), RoundedCornerShape(999.dp))
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() }, indication = null
                         ) {
-                            retry++
-                            AppLog.i("reader", "点重试 ch=$cur")
+                            h.retry.value++
+                            AppLog.i("reader", "点重试 ch=${h.cur.value}")
                         }
                         .padding(horizontal = 18.dp, vertical = 8.dp)
                 ) {
@@ -1008,8 +1015,7 @@ fun ReaderScreen(
         // 下行：章节名（小字）……… 页码附加区
         // 目录 / 书签 / 搜索 / 听书这些从底部弹起的面板一开，顶栏和底栏一起退场：
         // 面板本身是卡片色，chrome 是纸色，同屏三层同色就会糊在一起。
-        val panelUp = showChapters || showMarks || showSearch || ttsBoard
-        AnimatedVisibility(visible = chrome && !ReaderPanel.open && !panelUp, enter = fadeIn(), exit = fadeOut(),
+        AnimatedVisibility(visible = h.chrome.value && !ReaderPanel.open && !panelUp, enter = fadeIn(), exit = fadeOut(),
             modifier = Modifier.align(Alignment.TopCenter)) {
             val barAlpha = (Prefs.get("menuAlpha", "100").toIntOrNull() ?: 100)
                 .coerceIn(45, 100) / 100f
@@ -1035,28 +1041,28 @@ fun ReaderScreen(
                     )
                     MenuIconBtn(Icons.Outlined.Search, ink) {
                         AppLog.i("search", "打开书内搜索")
-                        showSearch = true
+                        h.showSearch.value = true
                     }
                     MenuIconBtn(
                         if (markedHere) Icons.Outlined.Bookmark else Icons.Outlined.BookmarkBorder,
                         ink, active = markedHere
                     ) {
-                        val snippet = pages.getOrNull(page)?.let { pageText(it) }?.lineSequence()
+                        val snippet = pages.getOrNull(h.page.value)?.let { pageText(it) }?.lineSequence()
                             ?.firstOrNull { it.isNotBlank() }?.trim()?.take(28).orEmpty()
                         if (markedHere) {
-                            marks.firstOrNull { it.chapter == cur && abs(it.frac - curFrac) < 0.03f }
+                            marks.firstOrNull { it.chapter == h.cur.value && abs(it.frac - curFrac) < 0.03f }
                                 ?.let { Marks.remove(bookId, it.chapter, it.frac) }
-                            AppLog.i("mark", "取消书签 ch=$cur")
+                            AppLog.i("mark", "取消书签 ch=${h.cur.value}")
                         } else {
                             Marks.add(
                                 BookMark(
-                                    book = bookId, chapter = cur, frac = curFrac,
+                                    book = bookId, chapter = h.cur.value, frac = curFrac,
                                     title = chapter?.title ?: "", snippet = snippet
                                 )
                             )
-                            AppLog.i("mark", "加书签 ch=$cur frac=${(curFrac * 100).toInt()}%")
+                            AppLog.i("mark", "加书签 ch=${h.cur.value} frac=${(curFrac * 100).toInt()}%")
                         }
-                        markVer++
+                        h.markVer.value++
                     }
                 }
                 Row(
@@ -1071,8 +1077,8 @@ fun ReaderScreen(
                     // 顶部工具栏附加区域（阅读界面里可关）：本章页码／整本章数
                     if (Prefs.get("topExtra", "true").toBoolean()) {
                         Text(
-                            if (settings.pageMode == "scroll") "${cur + 1}/${meta.size.coerceAtLeast(1)}"
-                            else "${page + 1}/${pages.size.coerceAtLeast(1)}",
+                            if (settings.pageMode == "scroll") "${h.cur.value + 1}/${h.meta.value.size.coerceAtLeast(1)}"
+                            else "${h.page.value + 1}/${pages.size.coerceAtLeast(1)}",
                             fontSize = 11.sp, color = ink.copy(alpha = 0.5f),
                             modifier = Modifier.padding(start = 8.dp)
                         )
@@ -1083,21 +1089,21 @@ fun ReaderScreen(
         }
 
         // 点按钮给出的短提示：一个小气泡，别用弹窗挡正文
-        if (tip.isNotEmpty()) {
+        if (h.tip.value.isNotEmpty()) {
             Box(
                 Modifier.align(Alignment.BottomCenter).navigationBarsPadding()
                     .padding(bottom = 210.dp)
                     .background(ink.copy(alpha = 0.84f), RoundedCornerShape(999.dp))
                     .padding(horizontal = 16.dp, vertical = 9.dp)
             ) {
-                Text(tip, fontSize = 12.sp, color = paper)
+                Text(h.tip.value, fontSize = 12.sp, color = paper)
             }
         }
 
         // 底部菜单：照参考 MenuBottomBar —— 不带浮动卡片、不画出圆角与阴影，
         // 整条横向满宽的菜单面（纸色按「菜单不透明度」压），三行堆叠：
         // ① ‹ [本章进度条] ›   ② 五个工具圆钮（图标 + 小字）   ③ 底边留白
-        AnimatedVisibility(visible = chrome && !ReaderPanel.open && !panelUp, enter = fadeIn(), exit = fadeOut(),
+        AnimatedVisibility(visible = h.chrome.value && !ReaderPanel.open && !panelUp, enter = fadeIn(), exit = fadeOut(),
             modifier = Modifier.align(Alignment.BottomCenter)) {
             val barAlpha = (Prefs.get("menuAlpha", "100").toIntOrNull() ?: 100)
                 .coerceIn(45, 100) / 100f
@@ -1156,22 +1162,22 @@ fun ReaderScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    MenuIconBtn(Icons.Outlined.ChevronLeft, ink) { if (cur > 0) onGo(cur - 1) }
+                    MenuIconBtn(Icons.Outlined.ChevronLeft, ink) { if (h.cur.value > 0) onGo(h.cur.value - 1) }
                     Box(Modifier.weight(1f).padding(horizontal = 8.dp)) {
                         if (settings.pageMode == "scroll") {
                             Text(
-                                "第 ${cur + 1}/${meta.size.coerceAtLeast(1)} 章",
+                                "第 ${h.cur.value + 1}/${h.meta.value.size.coerceAtLeast(1)} 章",
                                 fontSize = 12.sp, color = ink.copy(alpha = 0.55f),
                                 textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth()
                             )
                         } else {
                             Slider(
-                                value = if (pages.isEmpty()) 0f else page.toFloat() / (pages.size - 1).coerceAtLeast(1),
+                                value = if (pages.isEmpty()) 0f else h.page.value.toFloat() / (pages.size - 1).coerceAtLeast(1),
                                 onValueChange = { v ->
                                     if (pages.size > 1) {
                                         val idx = (v * (pages.size - 1)).toInt().coerceIn(0, pages.lastIndex)
-                                        if (idx != page) {
-                                            page = idx
+                                        if (idx != h.page.value) {
+                                            h.page.value = idx
                                             // 滑动进度条时震动（阅读界面里可关）
                                             if (Prefs.get("hapticSlider", "true").toBoolean()) buzz(6)
                                         }
@@ -1183,7 +1189,7 @@ fun ReaderScreen(
                         }
                     }
                     MenuIconBtn(Icons.Outlined.ChevronRight, ink) {
-                        if (cur < meta.size - 1) onGo(cur + 1)
+                        if (h.cur.value < h.meta.value.size - 1) onGo(h.cur.value + 1)
                     }
                 }
                 Spacer(Modifier.height(12.dp))
@@ -1194,19 +1200,19 @@ fun ReaderScreen(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     ToolBtn(Icons.Outlined.Menu, "目录", ink, emberOf(settings.theme), menuIcons) {
-                        showChapters = true
+                        h.showChapters.value = true
                     }
                     ToolBtn(Icons.Outlined.VolumeUp, "听书", ink, emberOf(settings.theme), menuIcons, ttsOn) {
                         if (!Read.on || Read.bookId != bookId) {
                             val ok = Read.start(
-                                bookId, listenBook, cur,
-                                chapter?.title ?: meta.getOrNull(cur)?.title ?: "",
-                                pages, page
+                                bookId, listenBook, h.cur.value,
+                                chapter?.title ?: h.meta.value.getOrNull(h.cur.value)?.title ?: "",
+                                pages, h.page.value
                             )
-                            if (ok) AppLog.i("tts", "开始听书 ch=$cur p=${page + 1}")
+                            if (ok) AppLog.i("tts", "开始听书 ch=${h.cur.value} p=${h.page.value + 1}")
                             else {
-                                tip = Read.note.ifBlank { "这端没有系统朗读，听书请在安卓手机上用" }
-                                tipTick++
+                                h.tip.value = Read.note.ifBlank { "这端没有系统朗读，听书请在安卓手机上用" }
+                                h.tipTick.value++
                             }
                         } else if (Read.playing) Read.pause() else Read.resume()
                     }
@@ -1221,13 +1227,13 @@ fun ReaderScreen(
                     ToolBtn(
                         if (markedHere) Icons.Outlined.Bookmark else Icons.Outlined.BookmarkBorder,
                         "书签", ink, emberOf(settings.theme), menuIcons
-                    ) { showMarks = true }
+                    ) { h.showMarks.value = true }
                 }
                 Spacer(Modifier.height(10.dp))
             }
         }
         // 滑动条常驻：菜单收起时也留一条细细的本章进度在底边，按住就能拖
-        if (Prefs.get("sliderAlways", "false").toBoolean() && !chrome &&
+        if (Prefs.get("sliderAlways", "false").toBoolean() && !h.chrome.value &&
             settings.pageMode != "scroll" && pages.size > 1
         ) {
             Box(
@@ -1235,11 +1241,11 @@ fun ReaderScreen(
                     .padding(bottom = 2.dp).fillMaxWidth().padding(horizontal = 26.dp)
             ) {
                 Slider(
-                    value = page.toFloat() / (pages.size - 1).coerceAtLeast(1),
+                    value = h.page.value.toFloat() / (pages.size - 1).coerceAtLeast(1),
                     onValueChange = { v ->
                         val idx = (v * (pages.size - 1)).toInt().coerceIn(0, pages.lastIndex)
-                        if (idx != page) {
-                            page = idx
+                        if (idx != h.page.value) {
+                            h.page.value = idx
                             if (Prefs.get("hapticSlider", "true").toBoolean()) buzz(6)
                         }
                     },
@@ -1305,171 +1311,45 @@ fun ReaderScreen(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 RoundIcon(Icons.Outlined.KeyboardArrowUp, ink, paper.copy(alpha = 0.92f)) {
-                    if (page > 0) page -= 1
-                    else if (cur > 0) { wantLast = true; cur -= 1 }
+                    if (h.page.value > 0) h.page.value -= 1
+                    else if (h.cur.value > 0) { h.wantLast.value = true; h.cur.value -= 1 }
                 }
                 RoundIcon(Icons.Outlined.KeyboardArrowDown, ink, paper.copy(alpha = 0.92f)) {
-                    if (page < pages.lastIndex) page += 1
-                    else if (cur < meta.lastIndex) { cur += 1; page = 0 }
+                    if (h.page.value < pages.lastIndex) h.page.value += 1
+                    else if (h.cur.value < h.meta.value.lastIndex) { h.cur.value += 1; h.page.value = 0 }
                 }
             }
         }
 
         // 目录：点 ☰ 打开章节列表，不再直接退出阅读页
-        if (showChapters) {
-            var cnq by remember { mutableStateOf("") }
-            var cnDesc by remember { mutableStateOf(false) }
-            val hits = remember(cnq, meta.size) {
-                val q = cnq.trim()
-                if (q.isEmpty()) meta.indices.toList()
-                else meta.withIndex().filter { it.value.title.contains(q, ignoreCase = true) }.map { it.index }
-            }
-            // 和「阅读界面」面板同一套骨架（SheetShell）。
-            // 关键：不再单开 Dialog。Dialog 窗口在输入法弹起时会被系统重新量高、复位不回来，
-            // 输入一个字整块面板就被挤到屏幕外（正文露出来、键盘还挂着）。画在阅读页里就靠
-            // imePadding 自动让开键盘，键盘收回去也不用等窗口复位。
-            Box(
-                Modifier.fillMaxSize().imePadding(),
-                contentAlignment = Alignment.BottomCenter
-            ) {
-                Box(
-                    Modifier.matchParentSize().clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null
-                    ) {
-                        AppLog.i("catalog", "点空白关目录")
-                        showChapters = false
-                    }
-                )
-                BoxWithConstraints(
-                    Modifier.fillMaxWidth().navigationBarsPadding().padding(bottom = 10.dp),
-                    contentAlignment = Alignment.BottomCenter
-                ) {
-                    // 列表高度跟着实际可用高度缩：键盘占掉一截时，列表要让位而不是把标题顶出屏幕
-                    val listMax = (maxHeight - 210.dp).coerceIn(96.dp, 440.dp)
-                    SheetShell(surface = Jin.card) {
-                        Row(
-                            Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(Modifier.weight(1f)) {
-                                Text(
-                                    if (bookName.isNotEmpty()) bookName else "目录",
-                                    fontFamily = FontFamily.Serif, fontSize = 16.sp,
-                                    fontWeight = FontWeight.SemiBold, color = ink
-                                )
-                                Text("共 ${meta.size} 章", fontSize = 11.sp, color = ink.copy(alpha = 0.5f))
-                            }
-                            // 正序 / 倒序：点一下换一下，带名字搜也照样按这个方向排
-                            Text(
-                                if (cnDesc) "倒序" else "正序", fontSize = 12.sp, color = emberOf(settings.theme),
-                                modifier = Modifier.clickable { cnDesc = !cnDesc; AppLog.i("catalog", "目录 ${if (cnDesc) "倒序" else "正序"}") }
-                                    .padding(horizontal = 8.dp, vertical = 6.dp)
-                            )
-                        }
-                        // 搜索框：细长胶囊，别用 Material 默认那套 56dp 高的大方块
-                        Row(
-                            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)
-                                .height(38.dp).clip(RoundedCornerShape(999.dp))
-                                .background(ink.copy(alpha = 0.055f))
-                                .padding(horizontal = 14.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Icon(
-                                Icons.Outlined.Search, "搜章节", tint = ink.copy(alpha = 0.45f),
-                                modifier = Modifier.size(16.dp)
-                            )
-                            val cnFocus = remember { MutableInteractionSource() }
-                            val cnFocused by cnFocus.collectIsFocusedAsState()
-                            androidx.compose.foundation.text.BasicTextField(
-                                value = cnq, onValueChange = { cnq = it }, singleLine = true,
-                                textStyle = TextStyle(fontSize = 13.sp, color = ink),
-                                cursorBrush = androidx.compose.ui.graphics.SolidColor(emberOf(settings.theme)),
-                                interactionSource = cnFocus,
-                                modifier = Modifier.weight(1f),
-                                decorationBox = { inner ->
-                                    // 占位字和输入框叠在同一格；点进去那一瞬要把占位字收掉，
-                                    // 否则光标压着占位字的第一笔，看着就是「光标位置不对」。
-                                    Box(contentAlignment = Alignment.CenterStart) {
-                                        if (cnq.isEmpty() && !cnFocused) {
-                                            Text("搜章节名", fontSize = 13.sp, color = ink.copy(alpha = 0.4f))
-                                        }
-                                        inner()
-                                    }
-                                }
-                            )
-                        }
-                        Box(Modifier.height(1.dp).fillMaxWidth().background(ink.copy(alpha = 0.10f)))
-                        var shown = if (cnDesc) hits.reversed() else hits
-                        if (shown.isEmpty()) {
-                            // 搜不到就别把面板缩成一条，给一句明确的空态
-                            Text(
-                                "没有匹配「${cnq.trim()}」的章节", fontSize = 12.sp,
-                                color = ink.copy(alpha = 0.45f),
-                                modifier = Modifier.fillMaxWidth().padding(vertical = 30.dp),
-                                textAlign = TextAlign.Center
-                            )
-                        } else LazyColumn(Modifier.fillMaxWidth().heightIn(max = listMax)) {
-                            items(shown.size) { pos ->
-                                val i = shown[pos]
-                                val m = meta[i]
-                                val now = i == cur
-                                val read = i < cur
-                                Row(
-                                    Modifier.fillMaxWidth()
-                                        .clickable {
-                                            showChapters = false
-                                            onGo(i)
-                                            AppLog.i("catalog", "目录跳 ${i + 1}「${m.title}」")
-                                        }
-                                        .padding(horizontal = 20.dp, vertical = 12.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(
-                                        "${i + 1}", fontSize = 11.sp,
-                                        color = ink.copy(alpha = 0.4f),
-                                        modifier = Modifier.width(30.dp)
-                                    )
-                                    Text(
-                                        m.title, fontSize = 14.sp, fontFamily = FontFamily.Serif,
-                                        color = if (now) emberOf(settings.theme) else ink.copy(alpha = if (read) 0.62f else 0.9f),
-                                        maxLines = 1, overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    if (now) Text("在读", fontSize = 10.sp, color = emberOf(settings.theme))
-                                    else if (read) Text("已读", fontSize = 10.sp, color = ink.copy(alpha = 0.32f))
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
+        if (h.showChapters.value) ReaderChaptersPanel(
+            meta = h.meta.value, cur = h.cur.value, bookName = bookName, ink = ink,
+            accent = emberOf(settings.theme), onJump = onGo, onDismiss = { h.showChapters.value = false }
+        )
         // 听书设置：长按底部那枚喇叭进来
-        if (ttsBoard) {
-            TtsSettingsSheet(paper = Jin.card, ink = ink, accent = emberOf(settings.theme)) { ttsBoard = false }
+        if (h.ttsBoard.value) {
+            TtsSettingsSheet(paper = Jin.card, ink = ink, accent = emberOf(settings.theme)) { h.ttsBoard.value = false }
         }
         // 书签列表：底部菜单的「书签 N」点进来
-        if (showMarks) {
+        if (h.showMarks.value) {
             BookmarkDialog(
                 bookId = bookId, paper = Jin.card, ink = ink, accent = emberOf(settings.theme),
                 onJump = { bm -> jumpTo(bm.chapter, bm.frac) },
-                onDismiss = { showMarks = false; markVer++ },
-                chapters = meta
+                onDismiss = { h.showMarks.value = false; h.markVer.value++ },
+                chapters = h.meta.value
             )
         }
         // 书内搜索：顶栏那枚放大镜点进来
-        if (showSearch) {
+        if (h.showSearch.value) {
             SearchDialog(
                 bookId = bookId, paper = Jin.card, ink = ink, accent = emberOf(settings.theme),
                 onJump = { h -> jumpTo(h.chapter, h.frac) },
-                initial = searchInit ?: "",
-                onDismiss = { showSearch = false; searchInit = null }
+                initial = h.searchInit.value ?: "",
+                onDismiss = { h.showSearch.value = false; h.searchInit.value = null }
             )
         }
         // 长按起选、拖出一段之后用这张卡：复制 / 分享 / 浏览器 / 朗读 / 书签 / 笔记 / 更多
-        pickSel?.let { ps ->
+        h.pickSel.value?.let { ps ->
             val sel = ps.first
             val txt = ps.second
             val pg = pages.getOrNull(sel.page)
@@ -1482,20 +1362,20 @@ fun ReaderScreen(
             // 不再一律弹在屏幕正中把人刚选的几行盖住
             val cardY = run {
                 val pg2 = pg
-                if (pg2 == null || sizePx.height < 10) return@run 0f
-                val lm = pageMetrics(settings, sizePx, density, insetTop, insetBottom)
+                if (pg2 == null || h.sizePx.value.height < 10) return@run 0f
+                val lm = pageMetrics(settings, h.sizePx.value, density, insetTop, insetBottom)
                 val top = lm.textTop + pg2.titleBlock + pg2.offs.getOrElse(sTk.line) { sTk.line * lm.lineH }
                 val bottom = lm.textTop + pg2.titleBlock + pg2.offs.getOrElse(eTk.line) { eTk.line * lm.lineH } + lm.lineH
                 val cardH = with(density) { 84.dp.toPx() }
                 val gap = with(density) { 10.dp.toPx() }
-                if (bottom + cardH < sizePx.height) bottom + gap
+                if (bottom + cardH < h.sizePx.value.height) bottom + gap
                 else (top - cardH - gap).coerceAtLeast(gap)
             }
             // 选中的动作卡不另开窗口：直接画在阅读页上，透明、无遮罩，点卡片外面空白就收掉
             androidx.compose.foundation.layout.Box(
                 Modifier.fillMaxSize().clickable(
                     interactionSource = remember { MutableInteractionSource() }, indication = null
-                ) { pickSel = null; selClear++ }
+                ) { h.pickSel.value = null; h.selClear.value++ }
             ) {
                 androidx.compose.foundation.layout.Box(Modifier.fillMaxSize()) {
                     // 位移要套在这一层外面：写在 Surface 的 modifier 末尾的话，
@@ -1520,7 +1400,7 @@ fun ReaderScreen(
                         // 选中菜单动作条：照参考项目的 复制 / 分享 / 浏览器 / 朗读 / 书签 / 笔记，
                         // 只留这一排图标+小字，不再在头顶复述一遍选中的原文
                         var noteOpen by remember(ln) { mutableStateOf(false) }
-                        val markedNow = marks.any { it.chapter == cur && abs(it.frac - curFrac) < 0.03f }
+                        val markedNow = marks.any { it.chapter == h.cur.value && abs(it.frac - curFrac) < 0.03f }
                         PickRow(
                             ink = ink, accent = emberOf(settings.theme), text = ln, marked = markedNow,
                             onCopy = {
@@ -1530,47 +1410,47 @@ fun ReaderScreen(
                             onShare = {
                                 shareText(ln.trim())
                                 AppLog.i("mark", "分享：${ln.take(12)}…")
-                                pickSel = null; selClear++
+                                h.pickSel.value = null; h.selClear.value++
                             },
                             onBrowse = {
                                 openSearch(ln.trim())
                                 AppLog.i("mark", "浏览器搜：${ln.take(12)}…")
-                                pickSel = null; selClear++
+                                h.pickSel.value = null; h.selClear.value++
                             },
                             onSpeak = {
                                 // 长按菜单里的朗读 = 只念选中的这一段，不接管整本书
                                 if (!Read.speakOnce(ln)) {
-                                    tip = Read.note.ifBlank { "这端没有系统朗读" }; tipTick++
+                                    h.tip.value = Read.note.ifBlank { "这端没有系统朗读" }; h.tipTick.value++
                                 }
-                                pickSel = null
-                                selClear++
+                                h.pickSel.value = null
+                                h.selClear.value++
                             },
                             onMark = {
                                 if (markedNow) {
-                                    marks.firstOrNull { it.chapter == cur && abs(it.frac - curFrac) < 0.03f }
+                                    marks.firstOrNull { it.chapter == h.cur.value && abs(it.frac - curFrac) < 0.03f }
                                         ?.let { Marks.remove(bookId, it.chapter, it.frac) }
-                                    AppLog.i("mark", "长按取消书签 ch=$cur")
+                                    AppLog.i("mark", "长按取消书签 ch=${h.cur.value}")
                                 } else {
-                                    val snip = pages.getOrNull(page)?.let { pageText(it) }?.lineSequence()
+                                    val snip = pages.getOrNull(h.page.value)?.let { pageText(it) }?.lineSequence()
                                         ?.firstOrNull { it.isNotBlank() }?.trim()?.take(28).orEmpty()
                                     Marks.add(
                                         BookMark(
-                                            book = bookId, chapter = cur, frac = curFrac,
+                                            book = bookId, chapter = h.cur.value, frac = curFrac,
                                             title = chapter?.title ?: "", snippet = snip
                                         )
                                     )
-                                    AppLog.i("mark", "长按加书签 ch=$cur")
+                                    AppLog.i("mark", "长按加书签 ch=${h.cur.value}")
                                 }
-                                markVer++
-                                pickSel = null; selClear++
+                                h.markVer.value++
+                                h.pickSel.value = null; h.selClear.value++
                             },
                             onNote = { noteOpen = true }
                         )
                         if (noteOpen) {
                             NoteEditDialog(
                                 paper = paper, ink = ink, accent = emberOf(settings.theme),
-                                bookId = bookId, chapter = cur, line = chapLine, snippet = ln,
-                                onSaved = { AppLog.i("note", "存笔记 ch=$cur"); noteOpen = false },
+                                bookId = bookId, chapter = h.cur.value, line = chapLine, snippet = ln,
+                                onSaved = { AppLog.i("note", "存笔记 ch=${h.cur.value}"); noteOpen = false },
                                 onDismiss = { noteOpen = false }
                             )
                         }
@@ -1582,17 +1462,17 @@ fun ReaderScreen(
         }
         // 长按章首那个大标题：标题不在正文行里，这里单开一张同样的动作条，
         // 贴标题带下方，整段标题用同一层淡底罩住（和选正文一个观感）
-        titlePick?.let { t ->
+        h.titlePick.value?.let { t ->
             val clipT = androidx.compose.ui.platform.LocalClipboardManager.current
             var noteOpenT by remember(t) { mutableStateOf(false) }
-            val markedNow = marks.any { it.chapter == cur && abs(it.frac - curFrac) < 0.03f }
-            val ready = sizePx.height > 10
-            val lmT = pageMetrics(settings, sizePx, density, insetTop, insetBottom)
-            val bandH = pages.getOrNull(page)?.titleBlock ?: 0f
+            val markedNow = marks.any { it.chapter == h.cur.value && abs(it.frac - curFrac) < 0.03f }
+            val ready = h.sizePx.value.height > 10
+            val lmT = pageMetrics(settings, h.sizePx.value, density, insetTop, insetBottom)
+            val bandH = pages.getOrNull(h.page.value)?.titleBlock ?: 0f
             Box(
                 Modifier.fillMaxSize().clickable(
                     interactionSource = remember { MutableInteractionSource() }, indication = null
-                ) { titlePick = null }
+                ) { h.titlePick.value = null }
             ) {
                 if (ready && bandH > 0f) {
                     androidx.compose.foundation.Canvas(Modifier.fillMaxSize()) {
@@ -1631,42 +1511,42 @@ fun ReaderScreen(
                             },
                             onShare = {
                                 shareText(t.trim())
-                                titlePick = null
+                                h.titlePick.value = null
                             },
                             onBrowse = {
                                 openSearch(t.trim())
-                                titlePick = null
+                                h.titlePick.value = null
                             },
                             onSpeak = {
                                 if (!Read.speakOnce(t)) {
-                                    tip = Read.note.ifBlank { "这端没有系统朗读" }; tipTick++
+                                    h.tip.value = Read.note.ifBlank { "这端没有系统朗读" }; h.tipTick.value++
                                 }
-                                titlePick = null
+                                h.titlePick.value = null
                             },
                             onMark = {
                                 if (markedNow) {
-                                    marks.firstOrNull { it.chapter == cur && abs(it.frac - curFrac) < 0.03f }
+                                    marks.firstOrNull { it.chapter == h.cur.value && abs(it.frac - curFrac) < 0.03f }
                                         ?.let { Marks.remove(bookId, it.chapter, it.frac) }
-                                    AppLog.i("mark", "标题取消书签 ch=$cur")
+                                    AppLog.i("mark", "标题取消书签 ch=${h.cur.value}")
                                 } else {
                                     Marks.add(
                                         BookMark(
-                                            book = bookId, chapter = cur, frac = curFrac,
+                                            book = bookId, chapter = h.cur.value, frac = curFrac,
                                             title = chapter?.title ?: "", snippet = t.take(28)
                                         )
                                     )
-                                    AppLog.i("mark", "标题加书签 ch=$cur")
+                                    AppLog.i("mark", "标题加书签 ch=${h.cur.value}")
                                 }
-                                markVer++
-                                titlePick = null
+                                h.markVer.value++
+                                h.titlePick.value = null
                             },
                             onNote = { noteOpenT = true }
                         )
                         if (noteOpenT) {
                             NoteEditDialog(
                                 paper = paper, ink = ink, accent = emberOf(settings.theme),
-                                bookId = bookId, chapter = cur, line = 0, snippet = t,
-                                onSaved = { AppLog.i("note", "标题存笔记 ch=$cur"); noteOpenT = false },
+                                bookId = bookId, chapter = h.cur.value, line = 0, snippet = t,
+                                onSaved = { AppLog.i("note", "标题存笔记 ch=${h.cur.value}"); noteOpenT = false },
                                 onDismiss = { noteOpenT = false }
                             )
                         }
@@ -1676,7 +1556,7 @@ fun ReaderScreen(
             }
         }
         // 卷轴模式长按一段：动作条与翻页模式一致，标签按「章号 + 段序号」存
-        scrollPick?.let { sp ->
+        h.scrollPick.value?.let { sp ->
             val (pCh, pi, paraTxt) = sp
             val paraCount = remember(pCh, chapter, settings.hant, settings.indent) {
                 val b = if (settings.hant) Hant.toTrad(chapter?.body.orEmpty()) else chapter?.body.orEmpty()
@@ -1688,7 +1568,7 @@ fun ReaderScreen(
             var noteOpen by remember(paraTxt) { mutableStateOf(false) }
             val markedNow = marks.any { it.chapter == pCh && abs(it.frac - frac) < 0.03f }
             androidx.compose.ui.window.Dialog(
-                onDismissRequest = { scrollPick = null },
+                onDismissRequest = { h.scrollPick.value = null },
                 properties = androidx.compose.ui.window.DialogProperties(dismissOnClickOutside = true)
             ) {
                 DialogNoDim()
@@ -1721,25 +1601,25 @@ fun ReaderScreen(
                             act(Icons.Outlined.Share, "分享") {
                                 shareText(paraTxt.trim())
                                 AppLog.i("mark", "卷轴分享：${paraTxt.take(12)}…")
-                                scrollPick = null
+                                h.scrollPick.value = null
                             }
                             act(Icons.Outlined.Public, "浏览器") {
                                 openSearch(paraTxt.trim())
                                 AppLog.i("mark", "卷轴浏览器搜：${paraTxt.take(12)}…")
-                                scrollPick = null
+                                h.scrollPick.value = null
                             }
                             act(Icons.Outlined.VolumeUp, "朗读") {
                                 if (!Read.on || Read.bookId != bookId) {
                                     val ok = Read.start(
                                         bookId, listenBook, pCh,
-                                        loaded[pCh]?.title ?: meta.getOrNull(pCh)?.title ?: "",
-                                        pages, page
+                                        h.loaded[pCh]?.title ?: h.meta.value.getOrNull(pCh)?.title ?: "",
+                                        pages, h.page.value
                                     )
                                     if (ok) AppLog.i("tts", "卷轴长按起播 ch=$pCh") else {
-                                        tip = Read.note.ifBlank { "这端没有系统朗读" }; tipTick++
+                                        h.tip.value = Read.note.ifBlank { "这端没有系统朗读" }; h.tipTick.value++
                                     }
                                 } else if (Read.playing) Read.pause() else Read.resume()
-                                scrollPick = null
+                                h.scrollPick.value = null
                             }
                             act(
                                 if (markedNow) Icons.Outlined.Bookmark else Icons.Outlined.BookmarkBorder,
@@ -1754,14 +1634,14 @@ fun ReaderScreen(
                                     Marks.add(
                                         BookMark(
                                             book = bookId, chapter = pCh, frac = frac,
-                                            title = loaded[pCh]?.title ?: meta.getOrNull(pCh)?.title ?: "",
+                                            title = h.loaded[pCh]?.title ?: h.meta.value.getOrNull(pCh)?.title ?: "",
                                             snippet = paraTxt.trim().take(28)
                                         )
                                     )
                                     AppLog.i("mark", "卷轴加书签 ch=$pCh")
                                 }
-                                markVer++
-                                scrollPick = null
+                                h.markVer.value++
+                                h.scrollPick.value = null
                             }
                             act(Icons.Outlined.Edit, "笔记") { noteOpen = true }
                         }
@@ -1778,42 +1658,185 @@ fun ReaderScreen(
             }
         }
         // 超链接面板：这一页里出现的网址，点一条就交给系统浏览器
-        if (showLinks) {
-            androidx.compose.ui.window.Dialog(
-                onDismissRequest = { showLinks = false },
-                properties = androidx.compose.ui.window.DialogProperties(dismissOnClickOutside = true)
+        if (h.showLinks.value) ReaderLinksDialog(
+            links = pageLinks, paper = paper, ink = ink, accent = emberOf(settings.theme),
+            onDismiss = { h.showLinks.value = false }
+        )
+        }
+    }
+}
+
+/** 阅读页目录面板：抽成独立组件，避免 ReaderScreen 主闭包堆积状态与局部槽位 */
+@Composable
+private fun ReaderChaptersPanel(
+    meta: List<ChapterInfo>,
+    cur: Int,
+    bookName: String,
+    ink: Color,
+    accent: Color,
+    onJump: (Int) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var cnq by remember { mutableStateOf("") }
+    var cnDesc by remember { mutableStateOf(false) }
+    val hits = remember(cnq, meta.size) {
+        val q = cnq.trim()
+        if (q.isEmpty()) meta.indices.toList()
+        else meta.withIndex().filter { it.value.title.contains(q, ignoreCase = true) }.map { it.index }
+    }
+    Box(
+        Modifier.fillMaxSize().imePadding(),
+        contentAlignment = Alignment.BottomCenter
+    ) {
+        Box(
+            Modifier.matchParentSize().clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null
             ) {
-                DialogNoDim()
-                Surface(color = paper, shape = RoundedCornerShape(20.dp)) {
-                    Column(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
-                        Column(Modifier.padding(horizontal = 20.dp, vertical = 10.dp)) {
-                            Text(
-                                "本页链接", fontFamily = FontFamily.Serif, fontSize = 16.sp,
-                                fontWeight = FontWeight.SemiBold, color = ink
-                            )
-                            Text("共 ${pageLinks.size} 条", fontSize = 11.sp, color = ink.copy(alpha = 0.5f))
-                        }
-                        Box(Modifier.height(1.dp).fillMaxWidth().background(ink.copy(alpha = 0.10f)))
-                        LazyColumn(Modifier.fillMaxWidth().heightIn(max = 420.dp)) {
-                            items(pageLinks.size) { i ->
-                                val u = pageLinks[i]
-                                Text(
-                                    u, fontSize = 12.sp, color = emberOf(settings.theme),
-                                    maxLines = 2, overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.fillMaxWidth()
-                                        .clickable {
-                                            runCatching { uriHandler.openUri(u) }
-                                            AppLog.i("reader", "打开链接 $u")
-                                            showLinks = false
-                                        }
-                                        .padding(horizontal = 20.dp, vertical = 11.dp)
-                                )
+                AppLog.i("catalog", "点空白关目录")
+                onDismiss()
+            }
+        )
+        BoxWithConstraints(
+            Modifier.fillMaxWidth().navigationBarsPadding().padding(bottom = 10.dp),
+            contentAlignment = Alignment.BottomCenter
+        ) {
+            val listMax = (maxHeight - 210.dp).coerceIn(96.dp, 440.dp)
+            SheetShell(surface = Jin.card) {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            if (bookName.isNotEmpty()) bookName else "目录",
+                            fontFamily = FontFamily.Serif, fontSize = 16.sp,
+                            fontWeight = FontWeight.SemiBold, color = ink
+                        )
+                        Text("共 ${meta.size} 章", fontSize = 11.sp, color = ink.copy(alpha = 0.5f))
+                    }
+                    Text(
+                        if (cnDesc) "倒序" else "正序", fontSize = 12.sp, color = accent,
+                        modifier = Modifier.clickable { cnDesc = !cnDesc; AppLog.i("catalog", "目录 ${if (cnDesc) "倒序" else "正序"}") }
+                            .padding(horizontal = 8.dp, vertical = 6.dp)
+                    )
+                }
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)
+                        .height(38.dp).clip(RoundedCornerShape(999.dp))
+                        .background(ink.copy(alpha = 0.055f))
+                        .padding(horizontal = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        Icons.Outlined.Search, "搜章节", tint = ink.copy(alpha = 0.45f),
+                        modifier = Modifier.size(16.dp)
+                    )
+                    val cnFocus = remember { MutableInteractionSource() }
+                    val cnFocused by cnFocus.collectIsFocusedAsState()
+                    androidx.compose.foundation.text.BasicTextField(
+                        value = cnq, onValueChange = { cnq = it }, singleLine = true,
+                        textStyle = TextStyle(fontSize = 13.sp, color = ink),
+                        cursorBrush = androidx.compose.ui.graphics.SolidColor(accent),
+                        interactionSource = cnFocus,
+                        modifier = Modifier.weight(1f),
+                        decorationBox = { inner ->
+                            Box(contentAlignment = Alignment.CenterStart) {
+                                if (cnq.isEmpty() && !cnFocused) {
+                                    Text("搜章节名", fontSize = 13.sp, color = ink.copy(alpha = 0.4f))
+                                }
+                                inner()
                             }
+                        }
+                    )
+                }
+                Box(Modifier.height(1.dp).fillMaxWidth().background(ink.copy(alpha = 0.10f)))
+                val shown = if (cnDesc) hits.reversed() else hits
+                if (shown.isEmpty()) {
+                    Text(
+                        "没有匹配「${cnq.trim()}」的章节", fontSize = 12.sp,
+                        color = ink.copy(alpha = 0.45f),
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 30.dp),
+                        textAlign = TextAlign.Center
+                    )
+                } else LazyColumn(Modifier.fillMaxWidth().heightIn(max = listMax)) {
+                    items(shown.size) { pos ->
+                        val i = shown[pos]
+                        val m = meta[i]
+                        val now = i == cur
+                        val read = i < cur
+                        Row(
+                            Modifier.fillMaxWidth()
+                                .thresholdTap {
+                                    onDismiss()
+                                    onJump(i)
+                                    AppLog.i("catalog", "目录跳 ${i + 1}「${m.title}」")
+                                }
+                                .padding(horizontal = 20.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                "${i + 1}", fontSize = 11.sp,
+                                color = ink.copy(alpha = 0.4f),
+                                modifier = Modifier.width(30.dp)
+                            )
+                            Text(
+                                m.title, fontSize = 14.sp, fontFamily = FontFamily.Serif,
+                                color = if (now) accent else ink.copy(alpha = if (read) 0.62f else 0.9f),
+                                maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (now) Text("在读", fontSize = 10.sp, color = accent)
+                            else if (read) Text("已读", fontSize = 10.sp, color = ink.copy(alpha = 0.32f))
                         }
                     }
                 }
             }
         }
+    }
+}
+
+/** 阅读页超链接面板：抽出独立组件，链接列表与打开逻辑闭环在内部 */
+@Composable
+private fun ReaderLinksDialog(
+    links: List<String>,
+    paper: Color,
+    ink: Color,
+    accent: Color,
+    onDismiss: () -> Unit
+) {
+    val uriHandler = androidx.compose.ui.platform.LocalUriHandler.current
+    androidx.compose.ui.window.Dialog(
+        onDismissRequest = onDismiss,
+        properties = androidx.compose.ui.window.DialogProperties(dismissOnClickOutside = true)
+    ) {
+        DialogNoDim()
+        Surface(color = paper, shape = RoundedCornerShape(20.dp)) {
+            Column(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
+                Column(Modifier.padding(horizontal = 20.dp, vertical = 10.dp)) {
+                    Text("本页链接", fontFamily = FontFamily.Serif, fontSize = 16.sp,
+                        fontWeight = FontWeight.SemiBold, color = ink)
+                    Text("共 ${links.size} 条", fontSize = 11.sp, color = ink.copy(alpha = 0.5f))
+                }
+                Box(Modifier.height(1.dp).fillMaxWidth().background(ink.copy(alpha = 0.10f)))
+                LazyColumn(Modifier.fillMaxWidth().heightIn(max = 420.dp)) {
+                    items(links.size) { i ->
+                        val u = links[i]
+                        Text(
+                            u, fontSize = 12.sp, color = accent,
+                            maxLines = 2, overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.fillMaxWidth()
+                                .clickable {
+                                    runCatching { uriHandler.openUri(u) }
+                                    AppLog.i("reader", "打开链接 $u")
+                                    onDismiss()
+                                }
+                                .padding(horizontal = 20.dp, vertical = 11.dp)
+                        )
+                    }
+                }
+            }
         }
     }
 }
@@ -1899,10 +1922,13 @@ fun ContinuousReader(
     bookId: String = "",
     onLongPress: (chapter: Int, paraIndex: Int, text: String) -> Unit = { _, _, _ -> },
     panelOpen: Boolean = false,
+    floatingUp: Boolean = false,
     insetTop: Float = 0f,
     insetBottom: Float = 0f
 ) {
-    val listState = rememberLazyListState()
+    // 按 bookId 重建列表状态：换书不复用旧滚动位置/旧 item 视图
+    val listState = remember(bookId) { LazyListState() }
+    val locked = panelOpen || floatingUp
 
     LaunchedEffect(bookId) { if (bookId.isNotBlank()) Covers.ensure(bookId) }
 
@@ -1929,11 +1955,11 @@ fun ContinuousReader(
     }
     LazyColumn(
         state = listState,
-        // 工具条开着时锁住正文：不跟着手指滚、也不让长按选词打扰菜单
-        userScrollEnabled = !panelOpen,
+        // 工具条或浮层开着时锁住正文：不跟着手指滚、也不让点击/长按打扰菜单
+        userScrollEnabled = !locked,
         modifier = Modifier.fillMaxSize()
             .padding(start = settings.padLeft.dp, end = settings.padRight.dp, top = topPad, bottom = bottomPad)
-            .pointerInput(Unit) { detectTapGestures { onToggle() } }
+            .pointerInput(panelOpen, floatingUp) { detectTapGestures { onToggle() } }
     ) {
         loaded.forEach { ch ->
             item(key = "ch-${ch.index}") {
@@ -1991,10 +2017,10 @@ fun ContinuousReader(
                             shown, style = style,
                             modifier = Modifier.fillMaxWidth().padding(bottom = gapDp)
                                 // 长按选这一段：动作跟翻页模式的长按菜单一样，点一下还是切菜单
-                                .pointerInput(para) {
+                                .pointerInput(para, locked) {
                                     detectTapGestures(
                                         onTap = { onToggle() },
-                                        onLongPress = { onLongPress(ch.index, pi, para) }
+                                        onLongPress = { if (!locked) onLongPress(ch.index, pi, para) }
                                     )
                                 }
                         )

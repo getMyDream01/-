@@ -208,105 +208,6 @@ object BookTextPicker {
 
 actual fun pickBookFile(onResult: (ImportedFile?) -> Unit) = BookTextPicker.pickFile(onResult)
 
-/** 授权文件夹：整目录（含子目录）把能读的书都读回来 */
-object BookFolderPicker {
-    private var launcher: androidx.activity.result.ActivityResultLauncher<android.net.Uri?>? = null
-    private var pending: ((List<ImportedFile>) -> Unit)? = null
-
-    fun register(activity: ComponentActivity) {
-        launcher = activity.registerForActivityResult(
-            androidx.activity.result.contract.ActivityResultContracts.OpenDocumentTree()
-        ) { uri ->
-            val cb = pending
-            pending = null
-            if (uri == null) { cb?.invoke(emptyList()); return@registerForActivityResult }
-            runCatching {
-                AndroidApp.context.contentResolver.takePersistableUriPermission(
-                    uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
-                )
-            }
-            // 记住这个目录，「刷新授权文件夹」下次不用再挑
-            com.king.novels.Prefs.put("folderTree", uri.toString())
-            val files = runCatching { walk(uri) }.getOrDefault(emptyList())
-            cb?.invoke(files)
-        }
-    }
-
-    /** 用上次授权过的目录直接重扫（不弹选择器）；授权没了就回空列表让上层提示重挑 */
-    fun refresh(cb: (List<ImportedFile>) -> Unit) {
-        val saved = com.king.novels.Prefs.get("folderTree", "")
-        if (saved.isBlank()) { cb(emptyList()); return }
-        val uri = runCatching { android.net.Uri.parse(saved) }.getOrNull()
-        if (uri == null) { cb(emptyList()); return }
-        val cr = AndroidApp.context.contentResolver
-        val alive = cr.persistedUriPermissions.any { it.uri == uri && it.isReadPermission }
-        if (!alive) { cb(emptyList()); return }
-        cb(runCatching { walk(uri) }.getOrDefault(emptyList()))
-    }
-
-    fun pick(cb: (List<ImportedFile>) -> Unit) {
-        pending = cb
-        val l = launcher
-        if (l == null) cb(emptyList()) else l.launch(null)
-    }
-
-    private fun walk(tree: android.net.Uri): List<ImportedFile> {
-        val out = ArrayList<ImportedFile>()
-        val cr = AndroidApp.context.contentResolver
-        var total = 0L
-        val maxFiles = 200
-        val maxOne = 60L * 1024 * 1024
-        val maxAll = 200L * 1024 * 1024
-        fun visit(docUri: android.net.Uri, depth: Int) {
-            if (depth > 4 || out.size >= maxFiles || total >= maxAll) return
-            val children = android.provider.DocumentsContract.buildChildDocumentsUriUsingTree(
-                docUri, android.provider.DocumentsContract.getDocumentId(docUri)
-            )
-            val cursor = runCatching { cr.query(children, null, null, null, null) }.getOrNull() ?: return
-            cursor.use { c ->
-                while (c.moveToNext() && out.size < maxFiles && total < maxAll) {
-                    val idIdx = c.getColumnIndex(android.provider.DocumentsContract.Document.COLUMN_DOCUMENT_ID)
-                    val nIdx = c.getColumnIndex(android.provider.DocumentsContract.Document.COLUMN_DISPLAY_NAME)
-                    val mIdx = c.getColumnIndex(android.provider.DocumentsContract.Document.COLUMN_MIME_TYPE)
-                    val sIdx = c.getColumnIndex(android.provider.DocumentsContract.Document.COLUMN_SIZE)
-                    if (idIdx < 0 || nIdx < 0) continue
-                    val id = c.getString(idIdx) ?: continue
-                    val name = c.getString(nIdx) ?: continue
-                    val mime = if (mIdx >= 0) c.getString(mIdx) else null
-                    val child = android.provider.DocumentsContract.buildDocumentUriUsingTree(tree, id)
-                    if (mime == android.provider.DocumentsContract.Document.MIME_TYPE_DIR) {
-                        visit(child, depth + 1)
-                    } else {
-                        val ext = name.substringAfterLast('.', "").lowercase()
-                        if (ext !in com.king.novels.BookParser.EXTS) continue
-                        // 备份包、日志、数据库这些不是书：光看扩展名会漏（备份文件可能是 .txt / .json），
-                        // 名字里带这些字样的一律不算
-                        val lower = name.lowercase()
-                        if (lower.contains(".json") || lower.contains(".bak") || lower.contains(".db") ||
-                            lower.contains("备份") || lower.contains("backup") ||
-                            lower.startsWith("jindushijie-")
-                        ) continue
-                        val size = if (sIdx >= 0) c.getLong(sIdx) else -1L
-                        if (size > maxOne) continue
-                        val bytes = runCatching { cr.openInputStream(child)!!.use { it.readBytes() } }.getOrNull()
-                        if (bytes != null && bytes.isNotEmpty() && bytes.size <= maxOne) {
-                            out.add(ImportedFile(name, bytes))
-                            total += bytes.size.toLong()
-                        }
-                    }
-                }
-            }
-        }
-        val rootId = android.provider.DocumentsContract.getTreeDocumentId(tree)
-        visit(android.provider.DocumentsContract.buildDocumentUriUsingTree(tree, rootId), 0)
-        return out
-    }
-}
-
-actual fun pickBookFolder(onResult: (List<ImportedFile>) -> Unit) = BookFolderPicker.pick(onResult)
-
-actual fun refreshBookFolder(onResult: (List<ImportedFile>) -> Unit) = BookFolderPicker.refresh(onResult)
-
 /**
  * 扫描专用：只扫目录、只拿元信息，不读字节。
  * 选中哪本再 read() 去读，避免一进扫描页就把几十本书全塞进内存。
@@ -373,6 +274,7 @@ object BookFolderScan {
                     val nIdx = c.getColumnIndex(android.provider.DocumentsContract.Document.COLUMN_DISPLAY_NAME)
                     val mIdx = c.getColumnIndex(android.provider.DocumentsContract.Document.COLUMN_MIME_TYPE)
                     val sIdx = c.getColumnIndex(android.provider.DocumentsContract.Document.COLUMN_SIZE)
+                    val tIdx = c.getColumnIndex(android.provider.DocumentsContract.Document.COLUMN_LAST_MODIFIED)
                     if (idIdx < 0 || nIdx < 0) continue
                     val id = c.getString(idIdx) ?: continue
                     val name = c.getString(nIdx) ?: continue
@@ -391,8 +293,9 @@ object BookFolderScan {
                             lower.startsWith("jindushijie-")
                         ) continue
                         val size = if (sIdx >= 0) c.getLong(sIdx) else 0L
+                        val lastMod = if (tIdx >= 0) c.getLong(tIdx) else 0L
                         if (size > 80L * 1024 * 1024) continue
-                        out.add(ScanItem(child.toString(), name, size, rel))
+                        out.add(ScanItem(child.toString(), name, size, rel, lastMod))
                     }
                 }
             }
@@ -409,6 +312,9 @@ actual fun scanBookFolder(pick: Boolean, onResult: (List<ScanItem>, String) -> U
     BookFolderScan.scan(pick, onResult)
 
 actual fun readScanItem(item: ScanItem): ByteArray? = BookFolderScan.read(item)
+
+actual fun localizedCompare(a: String, b: String): Int =
+    java.text.Collator.getInstance(java.util.Locale.CHINESE).compare(a, b)
 
 /** 别的应用「打开方式 → 烬读天下」递进来的文件，onCreate/onNewIntent 里存这儿 */
 object IncomingOpen {
@@ -495,6 +401,22 @@ actual fun unzipBytes(bytes: ByteArray): Map<String, ByteArray>? = try {
         var e = z.nextEntry
         while (e != null) {
             if (!e.isDirectory && out.size < 4000) out[e.name] = z.readBytes()
+            e = z.nextEntry
+        }
+    }
+    if (out.isEmpty()) null else out
+} catch (t: Throwable) { null }
+
+actual fun unzipEpubText(bytes: ByteArray): Map<String, ByteArray>? = try {
+    val out = HashMap<String, ByteArray>()
+    val textExt = setOf("xhtml", "html", "htm", "svg", "ncx", "opf", "xml")
+    java.util.zip.ZipInputStream(java.io.ByteArrayInputStream(bytes)).use { z ->
+        var e = z.nextEntry
+        while (e != null) {
+            if (!e.isDirectory) {
+                val ext = e.name.substringAfterLast('.', "").lowercase()
+                if (ext in textExt) out[e.name] = z.readBytes()
+            }
             e = z.nextEntry
         }
     }
@@ -1189,7 +1111,6 @@ class MainActivity : ComponentActivity() {
         }
         ThemeImagePicker.register(this)
         BookTextPicker.register(this)
-        BookFolderPicker.register(this)
         CoverImagePicker.register(this)
         FontFilePicker.register(this)
         TextWriter.register(this)

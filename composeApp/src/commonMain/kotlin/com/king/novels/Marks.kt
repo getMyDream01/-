@@ -314,7 +314,7 @@ fun BookmarkDialog(
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Column(
-                                        Modifier.weight(1f).clickable { onDismiss(); onJump(m) }
+                                        Modifier.weight(1f).thresholdTap { onDismiss(); onJump(m) }
                                     ) {
                                         Text(
                                             m.title.ifBlank { "第 ${m.chapter + 1} 章" },
@@ -495,7 +495,7 @@ fun SearchDialog(
                     items(hits.size) { i ->
                         val h = hits[i]
                         Column(
-                            Modifier.fillMaxWidth().clickable { onDismiss(); onJump(h) }
+                            Modifier.fillMaxWidth().thresholdTap { onDismiss(); onJump(h) }
                                 .padding(horizontal = 18.dp, vertical = 9.dp)
                         ) {
                             Text(

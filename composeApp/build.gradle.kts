@@ -56,17 +56,27 @@ android {
         applicationId = "com.king.novels"
         minSdk = 26
         targetSdk = 35
-    versionCode = 223
-    versionName = "3.42.14"
+    versionCode = 225
+    versionName = "3.42.18"
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
+    signingConfigs {
+        // release 先复用 debug 签名，产出可直接装机测试的混淆包；正式发版再换正式密钥
+        create("release") {
+            storeFile = file("${System.getProperty("user.home")}/.android/debug.keystore")
+            storePassword = "android"
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
+        }
+    }
     buildTypes {
         getByName("release") {
             isMinifyEnabled = true
             isShrinkResources = true
+            signingConfig = signingConfigs["release"]
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"

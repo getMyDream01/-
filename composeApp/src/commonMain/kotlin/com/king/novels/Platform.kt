@@ -106,18 +106,12 @@ expect object PdfPainter {
     fun forget()
 }
 
-/** 选一个文件夹，把它（含子目录）里能读的书一次性取回来；取不到就是空列表 */
-expect fun pickBookFolder(onResult: (List<ImportedFile>) -> Unit)
-
-/** 重新扫一遍上次授权过的目录（不弹选择器），只用于增量补书 */
-expect fun refreshBookFolder(onResult: (List<ImportedFile>) -> Unit)
-
 /**
  * 授权文件夹扫出来的一本书：只带元信息，不立刻读字节——
  * 扫描列表可能有几十本，全读进内存会直接 OOM。
  * uri 只在本机这一侧有效（content://…），选中之后再 readScanItem 取字节。
  */
-class ScanItem(val uri: String, val name: String, val size: Long, val rel: String)
+class ScanItem(val uri: String, val name: String, val size: Long, val rel: String, val lastMod: Long = 0L)
 
 /**
  * 扫一遍用户授权的文件夹（SAF）。pick=true 时先弹系统目录选择器让人授权，
@@ -128,6 +122,9 @@ expect fun scanBookFolder(pick: Boolean, onResult: (List<ScanItem>, String) -> U
 
 /** 读一个扫描条目的原始字节；读不到返回 null */
 expect fun readScanItem(item: ScanItem): ByteArray?
+
+/** 本地化书名比较：中文按本地拼音/笔画序排序，跨平台兜底大小写无关 */
+expect fun localizedCompare(a: String, b: String): Int
 
 /** 别的应用「打开方式 → 烬读天下」递进来的文件；取走一次就清空，没有返回 null */
 expect fun takeIncomingOpen(): ImportedFile?
@@ -156,6 +153,9 @@ expect fun decodeTextWith(bytes: ByteArray, charset: String): String?
 
 /** 解开 zip（epub/docx 用）；不是 zip 返回 null */
 expect fun unzipBytes(bytes: ByteArray): Map<String, ByteArray>?
+
+/** 解开 epub 里的正文文本条目（xhtml/html/htm/svg/ncx/opf/xml），图片/字体/媒体/CSS 一律不读进内存，避免大包 OOM */
+expect fun unzipEpubText(bytes: ByteArray): Map<String, ByteArray>?
 
 /** 二进制文件存取（封面用） */
 expect fun fsWriteBytes(rel: String, bytes: ByteArray): Boolean

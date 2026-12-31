@@ -12,7 +12,6 @@ import androidx.compose.ui.Modifier
 actual fun ShelfDeskHost(
     novels: List<NovelInfo>,
     onOpen: (String, Int) -> Unit,
-    onImport: () -> Unit,
     onClassic: () -> Unit,
     modifier: Modifier
 ) {

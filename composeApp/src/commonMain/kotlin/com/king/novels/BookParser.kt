@@ -15,6 +15,17 @@ object BookParser {
         val coverBytes: ByteArray?
     )
 
+    /** 目录条目：标题 + 留盘原文件里的定位（epub 相对路径，可带 #锚点） */
+    class TocEntry(val title: String, val href: String)
+
+    /** 只解析目录与封面的结果：不出正文，正文按需再解 */
+    class TocDoc(
+        val title: String,
+        val kind: String,
+        val entries: List<TocEntry>,
+        val cover: ByteArray?
+    )
+
     val EXTS = setOf(
         "txt", "text", "md", "markdown", "epub",
         "mobi", "azw", "azw3", "prc", "pdb",
@@ -156,6 +167,135 @@ object BookParser {
     }
 
     // ── EPUB ──
+
+    /** 懒加载：只解析 epub 目录（标题 + 条目 href）与封面，不解析正文。正文由 [epubChapterText] 按需取。 */
+    fun parseTocEpub(fileName: String, bytes: ByteArray): TocDoc? {
+        val zip = unzipBytes(bytes) ?: return null
+        fun entry(path: String): ByteArray? =
+            zip[path] ?: zip.entries.firstOrNull { it.key.replace('\\', '/').endsWith("/" + path) }?.value
+                ?: zip.entries.firstOrNull { it.key.endsWith(path) }?.value
+
+        val container = entry("META-INF/container.xml")?.let { decodeBookText(it) } ?: return null
+        val rootPath = Regex("full-path=\"([^\"]+)\"").find(container)?.groupValues?.get(1)
+            ?: Regex("full-path='([^']+)'").find(container)?.groupValues?.get(1)
+            ?: return null
+        val opf = entry(rootPath)?.let { decodeBookText(it) } ?: return null
+        val baseDir = if (rootPath.contains('/')) rootPath.substringBeforeLast('/') + "/" else ""
+
+        val title = Regex("(?is)<dc:title[^>]*>([^<]*)</dc:title>").find(opf)?.groupValues?.get(1)?.trim()
+            ?.takeIf { it.isNotBlank() } ?: cleanTitle(fileName.substringBeforeLast('.', fileName))
+
+        val items = HashMap<String, Triple<String, String, String>>()
+        Regex("<item\\s[^>]*>").findAll(opf).forEach { m ->
+            val s = m.value
+            val id = attr(s, "id")
+            val href = attr(s, "href")
+            if (id != null && href != null) items[id] = Triple(href, attr(s, "media-type").orEmpty(), attr(s, "properties").orEmpty())
+        }
+        val order = Regex("<itemref\\s[^>]*>").findAll(opf).mapNotNull { attr(it.value, "idref") }.toList()
+
+        val ncxPath = items.values.firstOrNull { it.second == "application/x-dtbncx+xml" }?.first
+            ?: items.values.firstOrNull { it.first.endsWith(".ncx", true) }?.first
+        val ncxTitles = HashMap<String, String>()
+        if (ncxPath != null) {
+            val ncx = entry(baseDir + ncxPath)?.let { decodeBookText(it) }
+            if (ncx != null) {
+                Regex("(?is)<navPoint[^>]*>(.*?)</navPoint>").findAll(ncx).forEach { m ->
+                    val block = m.groupValues[1]
+                    val t = Regex("(?is)<text>([^<]*)</text>").find(block)?.groupValues?.get(1)?.trim().orEmpty()
+                    val src = Regex("src=\"([^\"]+)\"").find(block)?.groupValues?.get(1)
+                        ?: Regex("src='([^']+)'").find(block)?.groupValues?.get(1)
+                    if (t.isNotBlank() && src != null) ncxTitles[src.substringBefore('#')] = t
+                }
+            }
+        }
+
+        val entries = ArrayList<TocEntry>()
+        var coverAdded = false
+        order.forEach { id ->
+            val it = items[id] ?: return@forEach
+            if (isCoverResource(it.first)) {
+                if (!coverAdded) {
+                    entries.add(TocEntry("封面", COVER_CHAPTER_MARK))
+                    coverAdded = true
+                }
+                return@forEach
+            }
+            val raw = entry(baseDir + it.first) ?: return@forEach
+            val key = it.first.substringBefore('#')
+            val t = ncxTitles[key]
+                ?: Regex("(?is)<h[1-3][^>]*>([^<]{1,60})</h[1-3]>").find(decodeBookText(raw))?.groupValues?.get(1)?.trim()
+                ?: "第${entries.size + 1}节"
+            entries.add(TocEntry(t, it.first))
+        }
+        if (entries.isEmpty()) return null
+
+        var cover: ByteArray? = null
+        val coverId = Regex("name=\"cover\"\\s+content=\"([^\"]+)\"").find(opf)?.groupValues?.get(1)
+            ?: Regex("content=\"([^\"]+)\"\\s+name=\"cover\"").find(opf)?.groupValues?.get(1)
+        val coverItem = items.entries.firstOrNull { it.value.third.contains("cover-image") }
+            ?: items.entries.firstOrNull { it.key == coverId }
+            ?: items.entries.firstOrNull { it.value.second.startsWith("image/") && it.value.first.contains("cover", true) }
+        if (coverItem != null) cover = entry(baseDir + coverItem.value.first)
+        if (cover == null) {
+            val firstImg = Regex("<img[^>]+src=\"([^\"]+)\"").find(opf)?.groupValues?.get(1)
+            if (firstImg != null) cover = entry(baseDir + firstImg)
+        }
+        return TocDoc(title, "epub", entries, cover)
+    }
+
+    /** 懒加载：从留盘解压出的 epub zip 里按 href 取一章正文（纯文本）。 */
+    fun epubChapterText(zip: Map<String, ByteArray>, href: String): String {
+        val key = href.substringBefore('#')
+        val raw = zip[key] ?: zip.entries.firstOrNull { it.key.replace('\\', '/').endsWith("/" + key) }?.value
+            ?: zip.entries.firstOrNull { it.key.endsWith(key) }?.value ?: return ""
+        return plainText(decodeAny(raw))
+    }
+
+    /** 懒加载：只解析 mobi/azw3 内嵌目录骨架（标题 + 原始章节序号），正文翻开时从缓存 Out 按需取。 */
+    fun parseTocMobi(fileName: String, bytes: ByteArray): TocDoc? {
+        val out = MobiExtract.extract(bytes) ?: return null
+        val entries = ArrayList<TocEntry>()
+        out.chapters.forEachIndexed { i, (t, html) ->
+            val body = plainText(html)
+            if (body.isBlank() || isTocScaffold(body)) return@forEachIndexed
+            entries.add(TocEntry(t.trim().take(48), "idx:$i"))
+        }
+        if (entries.isEmpty()) return null
+        val title = out.title.trim().takeIf { it.isNotBlank() }
+            ?: cleanTitle(fileName.substringBeforeLast('.', fileName))
+        return TocDoc(title, "mobi", entries, out.cover)
+    }
+
+    /** 懒加载：从 mobi 骨架解析结果 Out 里按原始序号取一章正文（纯文本）。 */
+    fun mobiTocChapter(out: MobiExtract.Out, index: Int): String {
+        val html = out.chapters.getOrNull(index)?.second ?: return ""
+        return plainText(html)
+    }
+
+    /**
+     * 懒加载：文本类（txt/md/rtf/html/fb2/docx）目录解析。整本解析结果在阅读时按书缓存，
+     * 导入只取标题 + 章节序号（前缀 txt:），不落 body.txt。
+     */
+    fun parseTocTextLike(fileName: String, bytes: ByteArray): TocDoc? {
+        val parsed = parse(fileName, bytes) ?: return null
+        val entries = parsed.chapters.mapIndexed { i, c -> TocEntry(c.title, "txt:$i") }
+        if (entries.isEmpty()) return null
+        return TocDoc(parsed.title, parsed.kind, entries, parsed.coverBytes)
+    }
+
+    /**
+     * 只抽内嵌封面，不解正文。给导入前的扫描九宫格用；抽不到返回 null，界面回落默认封面样式。
+     * txt/md/rtf 这类纯文本没有内嵌封面，pdf/cbz 是图片页本次不抽，直接返回 null。
+     */
+    fun extractCover(fileName: String, bytes: ByteArray): ByteArray? = runCatching {
+        when (fileName.substringAfterLast('.', "").lowercase()) {
+            "epub" -> parseTocEpub(fileName, bytes)?.cover
+            "mobi", "azw", "azw3", "prc", "pdb" -> parseTocMobi(fileName, bytes)?.cover
+            "docx", "fb2", "html", "htm", "xhtml" -> parseTocTextLike(fileName, bytes)?.cover
+            else -> null
+        }
+    }.getOrNull()
 
     private fun fromEpub(fileName: String, bytes: ByteArray): Parsed? {
         val zip = unzipBytes(bytes) ?: return null

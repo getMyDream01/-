@@ -85,6 +85,8 @@ data class ReaderSettings(
     val animScale: Float = 1f,
     // 是否逐像素跟手：关掉就退化成「手指一滑，松手才翻」
     val followFinger: Boolean = true,
+    // 滑动翻页触发距离（dp）：横向拖过这么多就判定翻页，默认 28
+    val turnSlop: Float = 28f,
     // 自动翻页与间隔（秒）
     val autoTurn: Boolean = false,
     val autoTurnSec: Float = 6f,
@@ -207,6 +209,7 @@ fun loadSettings(): ReaderSettings {
         hotZone = Prefs.get("hotZone", d.hotZone.toString()).toFloatOrNull() ?: d.hotZone,
         animScale = Prefs.get("animScale", d.animScale.toString()).toFloatOrNull() ?: d.animScale,
         followFinger = Prefs.get("followFinger", d.followFinger.toString()).toBoolean(),
+        turnSlop = Prefs.get("turnSlop", d.turnSlop.toString()).toFloatOrNull() ?: d.turnSlop,
         autoTurn = Prefs.get("autoTurn", d.autoTurn.toString()).toBoolean(),
         autoTurnSec = Prefs.get("autoTurnSec", d.autoTurnSec.toString()).toFloatOrNull() ?: d.autoTurnSec,
         volumeTurn = Prefs.get("volumeTurn", d.volumeTurn.toString()).toBoolean(),
@@ -287,6 +290,7 @@ fun saveSettings(s: ReaderSettings) {
     Prefs.put("hotZone", s.hotZone.toString())
     Prefs.put("animScale", s.animScale.toString())
     Prefs.put("followFinger", s.followFinger.toString())
+    Prefs.put("turnSlop", s.turnSlop.toString())
     Prefs.put("autoTurn", s.autoTurn.toString())
     Prefs.put("autoTurnSec", s.autoTurnSec.toString())
     Prefs.put("volumeTurn", s.volumeTurn.toString())
@@ -745,8 +749,9 @@ fun pagemodeName(m: String): String = when (m) {
     "cover" -> "覆盖"
     "slide" -> "滑动"
     "flip" -> "仿真"
-    "ios" -> "iOS仿真"
-    "google" -> "Google仿真"
+    // 老版本的 iOS / Google 仿真变体已并入「仿真」，名称不再单列
+    "ios" -> "仿真"
+    "google" -> "仿真"
     "parallax" -> "视差"
     "scroll" -> "滚动"
     "fade" -> "渐变"

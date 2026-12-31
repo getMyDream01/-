@@ -59,8 +59,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.BlurredEdgeTreatment
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
@@ -505,7 +503,9 @@ private class DeskBook(
     var w: Float = 0f,
     var t: Float = 0f,
     var x: Float = 0f,
-    var center: Float = 0f
+    var center: Float = 0f,
+    /** 末尾的「＋」空格：不是真书，点它触发导入 */
+    val isAdd: Boolean = false
 )
 
 private class DeskModel {
@@ -571,6 +571,15 @@ private class DeskModel {
             }
             list.add(b)
         }
+        // 末尾留一个「＋」空格：占一个书脊位，点它导入新书；不烘封面/书脊图
+        val add = DeskBook(
+            "__add__", "＋", 0, 0xFFB7A084.toInt(), h = bookH, isAdd = true
+        )
+        add.t = thick
+        add.w = add.h * COVER_R
+        add.x = cur
+        add.center = cur + thick * 0.5f
+        list.add(add)
         px = FloatArray(list.size)
         fp = FloatArray(list.size)
         cosA = FloatArray(list.size)
@@ -595,6 +604,7 @@ private class DeskModel {
             shadowBmp = DeskArt.shadow()
         }
         for (b in list) {
+            if (b.isAdd) continue
             if (b.spineBmp == null) b.spineBmp = DeskArt.spine(b.title, b.argb, b.t.toInt(), b.h.toInt(), density)
             if (b.coverBmp == null) b.coverBmp = DeskArt.cover(b.title, b.argb, b.w.toInt(), b.h.toInt(), density)
         }
@@ -757,8 +767,8 @@ private suspend fun decayScroll(start: Float, v0: Float, min: Float, max: Float,
 actual fun ShelfDeskHost(
     novels: List<NovelInfo>,
     onOpen: (String, Int) -> Unit,
-    onImport: () -> Unit,
     onClassic: () -> Unit,
+    onAdd: () -> Unit,
     modifier: Modifier
 ) {
     val density = LocalDensity.current.density
@@ -773,8 +783,6 @@ actual fun ShelfDeskHost(
     var tick by remember { mutableFloatStateOf(0f) }
     // 台灯：亮起来 = 两只抽屉滑出来，再点一次收回。桌面上不再留任何悬浮按钮
     var pending by remember { mutableStateOf<String?>(null) }
-    // 右上角那张摆件贴图就是原来那颗「更多」按钮：点它 → 全屏模糊 + 两行文字按钮
-    var menuOpen by remember { mutableStateOf(false) }
     val entryKind = DeskEntryArt.kind()
     // 这张图进桌面就按屏幕像素烘成 30 帧，之后每帧只换一张位图，不再算变换
     val entryW = (viewSize.first * 0.30f).toInt()
@@ -918,8 +926,6 @@ actual fun ShelfDeskHost(
                 else ((now - last) / 1_000_000_000.0).toFloat().coerceIn(0f, 0.05f)
                 last = now
                 if (!ready) return@withFrameNanos
-                // 菜单开着时整屏在糊：书排别动，省得每帧重算模糊
-                if (menuOpen) return@withFrameNanos
                 // 点中的那本：一路把它顶到「展开」，直到它自己展开到位才进阅读
                 val forced = if (pendingIdx >= 0) pendingIdx else -1
                 if (model.advance(dt, scroll, forced)) {
@@ -1002,15 +1008,10 @@ actual fun ShelfDeskHost(
                     val elapsed = android.os.SystemClock.uptimeMillis() - t0
                     if (!ready) return@awaitEachGesture
                     if (moved <= slop && elapsed < 420) {
-                        // 先看是不是点在右上角那张摆件上：它顶替了原来的「更多」按钮
+                        // 点在右上角那张小动物摆件上：直接回到经典书架，不再弹带导入的菜单
                         if (entryHit(down.position.x, down.position.y, entryGeo(viewSize.first.toFloat()))) {
-                            menuOpen = !menuOpen
-                            AppLog.i("desk", if (menuOpen) "点灯笼 → 展开菜单" else "点灯笼 → 收起菜单")
-                            return@awaitEachGesture
-                        }
-                        if (menuOpen) {
-                            // 菜单开着时点别处只收菜单，不落到书上
-                            menuOpen = false
+                            AppLog.i("desk", "点摆件 → 回到经典书架")
+                            onClassic()
                             return@awaitEachGesture
                         }
                         // 点在书上才算（书脊/封面矩形里 + 落在书的高度上）。
@@ -1029,7 +1030,7 @@ actual fun ShelfDeskHost(
                         var bestD = Float.MAX_VALUE
                         for (i in model.items.indices) {
                             val it = model.items[i]
-                            val w = model.fp[i].coerceAtLeast(it.t)
+                            val w = if (it.isAdd) it.w else model.fp[i].coerceAtLeast(it.t)
                             val top = model.baseline - it.h
                             if (dy < top - vTol || dy > model.baseline + vTol) continue
                             val x0 = model.px[i]
@@ -1045,6 +1046,11 @@ actual fun ShelfDeskHost(
                         val book = model.items.getOrNull(hit)
                         if (book == null) {
                             AppLog.i("desk", "点空 x=${tapX.toInt()} scroll=${scroll.toInt()} 书数=${model.items.size}")
+                            return@awaitEachGesture
+                        }
+                        if (book.isAdd) {
+                            AppLog.i("desk", "点末尾＋格 → 导入")
+                            onAdd()
                             return@awaitEachGesture
                         }
                         val wHit = model.fp[hit].coerceAtLeast(book.t)
@@ -1079,7 +1085,6 @@ actual fun ShelfDeskHost(
         Canvas(
             Modifier
                 .fillMaxSize()
-                .then(if (menuOpen) Modifier.blur(18.dp, BlurredEdgeTreatment.Rectangle) else Modifier)
         ) {
             tick
             // 不再拿 ready 把整排书压成 0：重建期间照旧画着旧的，新的一到就换，不会白一下
@@ -1112,13 +1117,6 @@ actual fun ShelfDeskHost(
                     fg.alpha = 255
                 }
             }
-        }
-        if (menuOpen) {
-            DeskMenu(
-                onDismiss = { menuOpen = false },
-                onAdd = { menuOpen = false; onImport() },
-                onClassic = { menuOpen = false; onClassic() }
-            )
         }
     }
 }
@@ -1251,6 +1249,7 @@ private fun drawDeskBooks(
     // 万一后台烘图那一趟没落到这本书上（被新一轮测量顶掉、或者单本烘失败了），
     // 这里当场补一张，绝不因为缺一张位图就让整本书消失
     for (b in model.items) {
+        if (b.isAdd) continue
         if (b.spineBmp == null) {
             b.spineBmp = runCatching { DeskArt.spine(b.title, b.argb, b.t.toInt(), b.h.toInt(), model.density) }.getOrNull()
         }
@@ -1298,6 +1297,22 @@ private fun drawDeskBooks(
         val cs = model.cosA[i]
         val sn = model.sinA[i]
         p.alpha = (255 * rv).toInt().coerceIn(0, 255)
+
+        // 末尾「＋」空格：浅色空书位 + 中央加号，不烘图、不展开封面
+        if (item.isAdd) {
+            val aw = item.w * cs.coerceAtLeast(0.6f)
+            dst.set(x, top, x + aw, model.baseline)
+            p.color = Color.argb((55 * rv).toInt().coerceIn(0, 255), 255, 255, 255)
+            nc.drawRect(dst, p)
+            val cx = x + aw / 2f
+            val cy = top + item.h / 2f
+            val r = item.w * 0.18f
+            p.color = Color.argb((170 * rv).toInt().coerceIn(0, 255), 120, 100, 80)
+            nc.drawLine(cx - r, cy, cx + r, cy, p)
+            nc.drawLine(cx, cy - r, cx, cy + r, p)
+            p.color = 0xFF000000.toInt()
+            continue
+        }
 
         val sw = item.t * sn
         if (sw > 0.8f) {
@@ -1442,71 +1457,5 @@ private fun drawOpenCover(
         }
     } else {
         model.items[idx].coverBmp?.let { nc.drawBitmap(it, null, dst, p) }
-    }
-}
-
-@Composable
-private fun DeskMenu(onDismiss: () -> Unit, onAdd: () -> Unit, onClassic: () -> Unit) {
-    Box(Modifier.fillMaxSize()) {
-        // 底下那层只负责接「点空白收起」，顺手把整屏压暗一点，字更清
-        Box(
-            Modifier
-                .fillMaxSize()
-                .background(C(0x3D1A1206))
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null, onClick = onDismiss
-                )
-        )
-        Column(
-            Modifier
-                .align(Alignment.Center)
-                .fillMaxWidth(),
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            DeskTextAction("导入书架", onAdd)
-            Spacer(Modifier.height(34.dp))
-            DeskTextAction("回到经典书架", onClassic)
-        }
-    }
-}
-
-/** 一行纯文字按钮：没有底、没有框；手指按下（或键盘选中）时，文字外面套一圈白描边 */
-@Composable
-private fun DeskTextAction(label: String, onClick: () -> Unit) {
-    val src = remember { MutableInteractionSource() }
-    val pressed by src.collectIsPressedAsState()
-    var focused by remember { mutableStateOf(false) }
-    val hot = pressed || focused
-    Box(
-        Modifier
-            .focusable()
-            .onFocusChanged { focused = it.isFocused }
-            .clickable(interactionSource = src, indication = null, onClick = onClick)
-            .padding(horizontal = 30.dp, vertical = 10.dp),
-        contentAlignment = Alignment.Center
-    ) {
-        if (hot) {
-            // 描边那层：同一个字、同一字号，只走 stroke
-            Text(
-                label,
-                style = TextStyle(
-                    fontSize = 19.sp,
-                    fontWeight = FontWeight.Medium,
-                    letterSpacing = 1.5.sp,
-                    color = C(0xFFFFFFFF),
-                    drawStyle = Stroke(width = 3.4f)
-                )
-            )
-        }
-        Text(
-            label,
-            style = TextStyle(
-                fontSize = 19.sp,
-                fontWeight = FontWeight.Medium,
-                letterSpacing = 1.5.sp,
-                color = C(0xFFF7F0E2)
-            )
-        )
     }
 }

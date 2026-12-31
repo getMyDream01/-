@@ -41,7 +41,7 @@ object ShelfDeskBand {
 expect fun ShelfDeskHost(
     novels: List<NovelInfo>,
     onOpen: (String, Int) -> Unit,
-    onImport: () -> Unit,
     onClassic: () -> Unit,
+    onAdd: () -> Unit = {},
     modifier: Modifier = Modifier
 )

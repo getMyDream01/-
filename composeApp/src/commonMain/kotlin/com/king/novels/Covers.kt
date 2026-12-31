@@ -120,3 +120,37 @@ object Covers {
         }
     }.getOrNull()
 }
+
+/**
+ * 导入前扫描九宫格的封面缓存：按条目 uri 存位图。
+ * 懒加载——格子进组合才去读该书字节、只抽内嵌封面，抽不到就回落默认封面样式。
+ * 与 [Covers] 分开：这些书还没进书库，不走书库封面缓存那套。
+ */
+object ScanCovers {
+    val map: SnapshotStateMap<String, ImageBitmap> = mutableStateMapOf()
+    private val busy = HashSet<String>()
+
+    /** 某本扫描条目的封面：已拉过直接返回；正在拉或失败过不重复抢 */
+    suspend fun ensure(item: ScanItem) {
+        val key = item.uri
+        if (map.containsKey(key) || !busy.add(key)) return
+        try {
+            val bytes = withContext(Dispatchers.IO) { readScanItem(item) } ?: return
+            val cover = BookParser.extractCover(item.name, bytes)
+            if (cover != null) {
+                val bmp = withContext(Dispatchers.Default) { decodeImageBytes(cover, 180) }
+                if (bmp != null) map[key] = bmp
+            }
+        } catch (e: Throwable) {
+            AppLog.i("scan-cover", "封面失败 $key ${e.message ?: e::class.simpleName}")
+        } finally {
+            busy.remove(key)
+        }
+    }
+
+    /** 换了目录 / 关掉弹窗就丢掉这批临时封面，别占着内存 */
+    fun clear() {
+        map.clear()
+        busy.clear()
+    }
+}
