@@ -225,7 +225,9 @@ object BookFolderScan {
             if (uri == null) { cb?.invoke(emptyList(), ""); return@registerForActivityResult }
             runCatching {
                 AndroidApp.context.contentResolver.takePersistableUriPermission(
-                    uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    uri,
+                    android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                        android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION
                 )
             }
             com.king.novels.Prefs.put("folderTree", uri.toString())
@@ -247,7 +249,7 @@ object BookFolderScan {
         if (saved.isBlank()) { cb(emptyList(), ""); return }
         val uri = runCatching { android.net.Uri.parse(saved) }.getOrNull() ?: run { cb(emptyList(), ""); return }
         val cr = AndroidApp.context.contentResolver
-        val alive = cr.persistedUriPermissions.any { it.uri == uri && it.isReadPermission }
+        val alive = cr.persistedUriPermissions.any { it.uri == uri && it.isReadPermission && it.isWritePermission }
         if (!alive) { cb(emptyList(), ""); return }
         val res = runCatching { walk(uri) }.getOrNull()
         cb(res?.first ?: emptyList(), res?.second ?: "")
@@ -312,6 +314,61 @@ actual fun scanBookFolder(pick: Boolean, onResult: (List<ScanItem>, String) -> U
     BookFolderScan.scan(pick, onResult)
 
 actual fun readScanItem(item: ScanItem): ByteArray? = BookFolderScan.read(item)
+
+/** 在 tree 父目录下按名找子目录；找不到就建一个，返回子目录 uri；失败 null */
+private fun ensureChildDir(
+    cr: android.content.ContentResolver,
+    tree: android.net.Uri,
+    parentUri: android.net.Uri,
+    label: String
+): android.net.Uri? {
+    val children = android.provider.DocumentsContract.buildChildDocumentsUriUsingTree(
+        parentUri, android.provider.DocumentsContract.getDocumentId(parentUri)
+    )
+    var existing: android.net.Uri? = null
+    cr.query(children, null, null, null, null)?.use { c ->
+        val idIdx = c.getColumnIndex(android.provider.DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+        val nIdx = c.getColumnIndex(android.provider.DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+        val mIdx = c.getColumnIndex(android.provider.DocumentsContract.Document.COLUMN_MIME_TYPE)
+        while (c.moveToNext()) {
+            if (idIdx < 0 || nIdx < 0) continue
+            val id = c.getString(idIdx) ?: continue
+            val n = c.getString(nIdx) ?: continue
+            val m = if (mIdx >= 0) c.getString(mIdx) else null
+            if (n == label && m == android.provider.DocumentsContract.Document.MIME_TYPE_DIR) {
+                existing = android.provider.DocumentsContract.buildDocumentUriUsingTree(tree, id)
+                break
+            }
+        }
+    }
+    if (existing != null) return existing
+    return runCatching {
+        android.provider.DocumentsContract.createDocument(cr, parentUri,
+            android.provider.DocumentsContract.Document.MIME_TYPE_DIR, label)
+    }.getOrNull()
+}
+
+/** 轻量映射：在授权目录下找/建「位置大类/分组名」两级目录，回链分组文件夹 uri；不删不改不搬文件 */
+actual fun ensureGroupFolder(location: String, groupName: String): String? {
+    val treeStr = com.king.novels.Prefs.get("folderTree", "")
+    if (treeStr.isBlank()) return null
+    val tree = runCatching { android.net.Uri.parse(treeStr) }.getOrNull() ?: return null
+    val cr = AndroidApp.context.contentResolver
+    val hasWrite = cr.persistedUriPermissions.any { it.uri == tree && it.isWritePermission }
+    if (!hasWrite) return null
+    val bigLabel = when (location) {
+        "rel:reading" -> "阅读相关"
+        "rel:download" -> "书籍下载"
+        else -> return null
+    }
+    val name = groupName.trim().ifBlank { return null }
+    return runCatching {
+        val rootId = android.provider.DocumentsContract.getTreeDocumentId(tree)
+        val rootUri = android.provider.DocumentsContract.buildDocumentUriUsingTree(tree, rootId)
+        val bigUri = ensureChildDir(cr, tree, rootUri, bigLabel) ?: return@runCatching null
+        ensureChildDir(cr, tree, bigUri, name)?.toString()
+    }.getOrNull()
+}
 
 actual fun localizedCompare(a: String, b: String): Int =
     java.text.Collator.getInstance(java.util.Locale.CHINESE).compare(a, b)

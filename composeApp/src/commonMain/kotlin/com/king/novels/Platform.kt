@@ -123,6 +123,13 @@ expect fun scanBookFolder(pick: Boolean, onResult: (List<ScanItem>, String) -> U
 /** 读一个扫描条目的原始字节；读不到返回 null */
 expect fun readScanItem(item: ScanItem): ByteArray?
 
+/**
+ * 在已授权目录下找/建「位置大类/分组名」两级文件夹，返回分组文件夹的 SAF uri。
+ * 轻量映射：只找/建目录并回链，不删除、不改名、不搬文件。未授权或失败返回 null。
+ * location = rel:reading（阅读相关）/ rel:download（书籍下载）；local 不调用。
+ */
+expect fun ensureGroupFolder(location: String, groupName: String): String?
+
 /** 本地化书名比较：中文按本地拼音/笔画序排序，跨平台兜底大小写无关 */
 expect fun localizedCompare(a: String, b: String): Int
 

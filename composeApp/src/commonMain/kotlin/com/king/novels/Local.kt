@@ -53,7 +53,9 @@ data class LibGroup(
     val name: String,
     val createdAt: Long = 0L,
     /** 位置：local=仅书架分类；rel:reading=授权目录·阅读相关；rel:download=授权目录·书籍下载 */
-    val location: String = "local"
+    val location: String = "local",
+    /** 映射到授权目录下的分组文件夹 SAF uri（轻量映射：只建目录保存链接，不删不改不搬文件）；空=未映射 */
+    val dirUri: String = ""
 )
 
 @Serializable
@@ -975,9 +977,11 @@ object Library {
         return true
     }
 
-    /** 新建一个文件夹，把 ids 放进去；location 见 LibGroup 注释 */
+    /** 新建一个文件夹，把 ids 放进去；location 见 LibGroup 注释。非 local 时在授权目录找/建映射文件夹（轻量，不阻断建分组） */
     fun newGroup(name: String, ids: List<String>, location: String = "local"): LibGroup {
-        val g = LibGroup("grp:" + abs(nowMillis()), name.trim().ifBlank { "分组" }, nowMillis(), location)
+        val t = name.trim().ifBlank { "分组" }
+        val dirUri = if (location == "local") "" else ensureGroupFolder(location, t) ?: ""
+        val g = LibGroup("grp:" + abs(nowMillis()), t, nowMillis(), location, dirUri)
         saveGroups(groups() + g)
         if (ids.isNotEmpty()) setGroup(ids, g.id)
         return g
