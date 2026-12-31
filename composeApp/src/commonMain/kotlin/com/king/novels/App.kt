@@ -2277,8 +2277,8 @@ private fun GroupLocationDialog(onCancel: () -> Unit, onOk: (String, String) -> 
                 Text("文件夹位置", fontSize = 12.sp, color = Jin.inkFaint)
                 Spacer(Modifier.height(6.dp))
                 LocationOption("仅书架分类", "仅改变书架中的分类，不会创建真实文件夹。", location == "local") { location = "local" }
-                LocationOption("授权目录：阅读相关", "在授权目录中创建真实文件夹，并与书架保持同步。", location == "rel:reading") { location = "rel:reading" }
-                LocationOption("授权目录：书籍下载", "在授权目录中创建真实文件夹，并与书架保持同步。", location == "rel:download") { location = "rel:download" }
+                LocationOption("授权目录：阅读相关", "在授权目录中创建映射文件夹，不复制书籍。", location == "rel:reading") { location = "rel:reading" }
+                LocationOption("授权目录：书籍下载", "在授权目录中创建映射文件夹，不复制书籍。", location == "rel:download") { location = "rel:download" }
                 Row(Modifier.fillMaxWidth().padding(top = 16.dp), horizontalArrangement = Arrangement.End,
                     verticalAlignment = Alignment.CenterVertically) {
                     MdTonalButton("取消") { onCancel() }
