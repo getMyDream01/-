@@ -215,6 +215,15 @@ actual fun pickBookFile(onResult: (ImportedFile?) -> Unit) = BookTextPicker.pick
 object BookFolderScan {
     private var launcher: androidx.activity.result.ActivityResultLauncher<android.net.Uri?>? = null
     private var pending: ((List<ScanItem>, String) -> Unit)? = null
+    private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
+
+    /** SAF 遍历是多轮 cursor 查询的 I/O，必须在后台线程跑；结果切回主线程再改 Compose 状态 */
+    private fun scanAsync(uri: android.net.Uri, cb: (List<ScanItem>, String) -> Unit) {
+        Thread {
+            val res = runCatching { walk(uri) }.getOrNull()
+            mainHandler.post { cb(res?.first ?: emptyList(), res?.second ?: "") }
+        }.start()
+    }
 
     fun register(activity: ComponentActivity) {
         launcher = activity.registerForActivityResult(
@@ -231,9 +240,7 @@ object BookFolderScan {
                 )
             }
             com.king.novels.Prefs.put("folderTree", uri.toString())
-            val res = runCatching { walk(uri) }.getOrNull()
-            AppLog.i("scan", "授权目录 ${res?.second ?: "?"} 扫到 ${res?.first?.size ?: 0} 本")
-            cb?.invoke(res?.first ?: emptyList(), res?.second ?: "")
+            scanAsync(uri, cb ?: return@registerForActivityResult)
         }
     }
 
@@ -251,8 +258,7 @@ object BookFolderScan {
         val cr = AndroidApp.context.contentResolver
         val alive = cr.persistedUriPermissions.any { it.uri == uri && it.isReadPermission && it.isWritePermission }
         if (!alive) { cb(emptyList(), ""); return }
-        val res = runCatching { walk(uri) }.getOrNull()
-        cb(res?.first ?: emptyList(), res?.second ?: "")
+        scanAsync(uri, cb)
     }
 
     fun read(item: ScanItem): ByteArray? = runCatching {

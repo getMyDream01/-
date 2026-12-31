@@ -1,6 +1,7 @@
 package com.king.novels
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -18,6 +19,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
@@ -81,12 +83,39 @@ fun SettingsPage(
         g.copy(rows = g.rows.filter { it.title.contains(key) || it.desc.contains(key) })
     }.filter { it.rows.isNotEmpty() }
 
-    Column(
-        Modifier.fillMaxSize().background(Jin.paper)
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = if (isDesktop) 44.dp else 16.dp)
-            .padding(top = if (isDesktop) 28.dp else 6.dp, bottom = 96.dp)
-    ) {
+    Box(Modifier.fillMaxSize().background(Jin.paper)) {
+        // 内容层：在固定顶栏下方滚动，钻到顶栏渐变尾带之下
+        Column(
+            Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+                .padding(horizontal = if (isDesktop) 44.dp else 16.dp)
+                .padding(top = if (isDesktop) 28.dp else 56.dp, bottom = 96.dp)
+        ) {
+            if (searching) {
+                Spacer(Modifier.height(4.dp))
+                MdSearchField(value = q, hint = "搜索设置项", onValueChange = { q = it })
+                Spacer(Modifier.height(6.dp))
+            }
+
+            shown.forEach { g ->
+                MdSection(g.name) {
+                    g.rows.forEach { r ->
+                        MdItem(title = r.title, desc = r.desc, onClick = r.act)
+                    }
+                }
+            }
+
+            if (shown.isEmpty()) {
+                MdEmpty("没有匹配的设置项")
+            }
+
+            Spacer(Modifier.height(10.dp))
+            Row(Modifier.padding(start = 4.dp)) {
+                androidx.compose.material3.Text(
+                    "改动即时生效，写进本地设置", fontSize = 12.sp, color = Jin.inkSoft
+                )
+            }
+        }
+        // 前景层：返回 + 标题 + 搜索，固定在顶部、不随内容滚动
         MdTopBar(
             title = "设置",
             onBack = onBack,
@@ -98,29 +127,5 @@ fun SettingsPage(
                 }
             }
         )
-        if (searching) {
-            Spacer(Modifier.height(4.dp))
-            MdSearchField(value = q, hint = "搜索设置项", onValueChange = { q = it })
-            Spacer(Modifier.height(6.dp))
-        }
-
-        shown.forEach { g ->
-            MdSection(g.name) {
-                g.rows.forEach { r ->
-                    MdItem(title = r.title, desc = r.desc, onClick = r.act)
-                }
-            }
-        }
-
-        if (shown.isEmpty()) {
-            MdEmpty("没有匹配的设置项")
-        }
-
-        Spacer(Modifier.height(10.dp))
-        Row(Modifier.padding(start = 4.dp)) {
-            androidx.compose.material3.Text(
-                "改动即时生效，写进本地设置", fontSize = 12.sp, color = Jin.inkSoft
-            )
-        }
     }
 }

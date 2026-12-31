@@ -573,36 +573,38 @@ internal fun MdSearchField(
     }
 }
 
-/** 顶栏背景：整条悬浮在页面内容之上的极淡色面。
- *  透明度接外观页「顶栏不透明度」（menuAlpha，45–100%）；不采样离屏页面层——
- *  二级页顶栏再叠 drawLayer+renderEffect 会在 RenderThread 崩 SIGSEGV（见经验记录）。
- *  范例顶栏（GlassTopAppBar）开模糊时填色 alpha=0、不开模糊直接露出 Scaffold 底色；
- *  本工程不做 haze 离屏模糊，所以顶栏色面透明、整页一个 paper 底色，不再压出一块白/黑卡片；
- *  深色仅留一层极淡黑，把标题与下方正文轻轻分开。 */
+/** 顶栏背景：对齐 Lumi 设置页 Scrim 支——工具条段铺页面底色半透明薄色面，过了工具条再在尾带内渐隐到透明。
+ *  不采样离屏页面层做模糊：自研 drawLayer 与 Haze 1.x 在本版 Compose 上都会在 RenderThread 崩 SIGSEGV，
+ *  真磨砂玻璃需随 Compose 升级到 1.12 / Haze 2.x 再接（见经验记录）。色面用 Jin.paper，与页面同色感。
+ *  透明度接外观页「顶栏不透明度」（menuAlpha，45–100%）。 */
 @Composable
 private fun TopBarGlass(
     modifier: Modifier = Modifier,
     actions: @Composable () -> Unit
 ) {
-    val bus = SettingsBus.version
     val barAlpha = (Prefs.get("menuAlpha", "100").toIntOrNull() ?: 100).coerceIn(45, 100) / 100f
+    val bandColor = Jin.paper
+    val barH = 48.dp
+    val tailH = 40.dp
+    // 工具条高 / 渐变带高：工具条段保持实心，尾带才开始衰减（对齐 Lumi solidFraction）
+    val solidFraction = 0.55f
     Box(modifier) {
-        // 轻玻璃感：只铺半透明薄色面，向下渐隐到透明。不采样整页 backdrop 做 RenderEffect 模糊，
-        // 那条离屏链路在 RenderThread 会 SIGSEGV（见经验记录）。
-        val bg = if (Skin.dark) Color.Black else Color.White
-        val base = if (Skin.dark) 0.12f else 0.60f
         Box(
-            Modifier.matchParentSize().background(
-                Brush.verticalGradient(
-                    colors = listOf(
-                        bg.copy(alpha = base * barAlpha),
-                        bg.copy(alpha = base * barAlpha * 0.55f),
-                        Color.Transparent
+            Modifier.fillMaxWidth()
+                .align(Alignment.TopStart)
+                .height(barH + tailH)
+                .background(
+                    Brush.verticalGradient(
+                        0f to bandColor.copy(alpha = barAlpha),
+                        solidFraction to bandColor.copy(alpha = barAlpha),
+                        1f to bandColor.copy(alpha = 0f)
                     )
                 )
-            )
         )
-        actions()
+        Box(
+            Modifier.fillMaxWidth().height(barH),
+            contentAlignment = Alignment.CenterStart
+        ) { actions() }
     }
 }
 
@@ -614,7 +616,7 @@ fun MdTopBar(
     subtitle: String? = null,
     actions: (@Composable () -> Unit)? = null
 ) {
-    TopBarGlass(Modifier.fillMaxWidth().padding(start = 4.dp, end = 4.dp, top = 6.dp, bottom = 10.dp)) {
+    TopBarGlass(Modifier.fillMaxWidth().padding(start = 4.dp, end = 4.dp, top = 2.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             if (onBack != null) {
                 MdTopBarIcon(
@@ -626,7 +628,7 @@ fun MdTopBar(
             }
             Column(Modifier.weight(1f)) {
                 Text(title, fontSize = 20.sp, fontWeight = FontWeight.Medium, color = Jin.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                if (subtitle != null) Text(subtitle, fontSize = 12.sp, color = Jin.inkSoft, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (subtitle != null) Text(subtitle, fontSize = 11.sp, color = Jin.inkSoft, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             actions?.invoke()
         }
@@ -965,6 +967,25 @@ fun DockGlyph(tab: Tab, color: Color, modifier: Modifier = Modifier.size(24.dp))
                         style = Stroke(sw)
                     )
                 }
+            }
+            Tab.Mine -> {
+                // 人形：圆头 + 肩部上弧
+                val headR = w * 0.16f
+                drawCircle(
+                    color,
+                    radius = headR,
+                    center = Offset(w * 0.5f, h * 0.32f),
+                    style = Stroke(sw)
+                )
+                val shoulderR = w * 0.30f
+                drawArc(
+                    color,
+                    startAngle = 180f, sweepAngle = 180f,
+                    useCenter = false,
+                    topLeft = Offset(w * 0.5f - shoulderR, h * 0.52f),
+                    size = Size(shoulderR * 2, shoulderR * 2),
+                    style = Stroke(sw)
+                )
             }
         }
     }

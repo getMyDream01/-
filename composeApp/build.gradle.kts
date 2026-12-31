@@ -56,8 +56,8 @@ android {
         applicationId = "com.king.novels"
         minSdk = 26
         targetSdk = 35
-    versionCode = 226
-    versionName = "3.42.19"
+    versionCode = 227
+    versionName = "3.42.20"
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17

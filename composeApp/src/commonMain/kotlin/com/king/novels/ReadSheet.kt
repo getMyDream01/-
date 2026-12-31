@@ -299,7 +299,10 @@ private fun MAnimMenu(p: MdsPalette, current: String, onDismiss: () -> Unit, onP
     ) {
         Column(
             Modifier.width(220.dp)
-                .shadow(12.dp, RoundedCornerShape(16.dp), clip = false)
+                .shadow(
+                    7.dp, RoundedCornerShape(16.dp), clip = false,
+                    ambientColor = Color(0x14000000), spotColor = Color(0x14000000)
+                )
                 .clip(RoundedCornerShape(16.dp)).background(p.card)
         ) {
             animModes.forEachIndexed { i, key ->

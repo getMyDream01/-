@@ -379,7 +379,10 @@ private fun MusicMoreMenu(visible: Boolean, onDismiss: () -> Unit, onImport: () 
             Modifier.align(Alignment.TopEnd)
                 .padding(top = if (isDesktop) 76.dp else 56.dp, end = if (isDesktop) 44.dp else 20.dp)
                 .fillMaxWidth(0.4f)
-                .shadow(12.dp, RoundedCornerShape(14.dp), clip = false),
+                .shadow(
+                    7.dp, RoundedCornerShape(14.dp), clip = false,
+                    ambientColor = Color(0x14000000), spotColor = Color(0x14000000)
+                ),
             color = Jin.card,
             shape = RoundedCornerShape(14.dp),
             border = BorderStroke(1.dp, Jin.hairline)

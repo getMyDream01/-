@@ -120,8 +120,8 @@ private class ReaderHolder(bookId: String, index: Int, chapters: List<ChapterInf
     val tipTick = mutableIntStateOf(0)
     val showLinks = mutableStateOf(false)
     val showChapters = mutableStateOf(false)
-    val pullTo = mutableFloatStateOf(0f)
-    val pulling = mutableStateOf(false)
+    /** 阅读时长计时：上一次结算秒数的时间戳（ms），用于把停留时长累计进统计 */
+    val lastTickMs = mutableLongStateOf(0L)
 }
 
 @Serializable
@@ -145,28 +145,6 @@ object PullBusy {
  *  否则按住往下拖选一段，松手就被判成下拉、顺手把这一页加了书签 */
 object TextSelBusy {
     var on by mutableStateOf(false)
-}
-
-/** 下拉时从顶沿垂下来的那条书签绶带，底下先铺回纸色，别让应用底色透上来 */
-@Composable
-private fun PullRibbon(pull: Float, hot: Boolean, paper: Color, ribbonColor: Color) {
-    androidx.compose.foundation.Canvas(Modifier.fillMaxSize()) {
-        if (pull <= 2f) return@Canvas
-        drawRect(paper)
-        val bw = 30.dp.toPx()
-        val bh = (pull - 8.dp.toPx()).coerceAtLeast(0f)
-        // 绶带挂在右端：离屏幕右边固定 20 像素（照书页右侧那根书签条的位置）
-        val cx = (size.width - 20f - bw / 2f).coerceAtLeast(bw / 2f)
-        val ribbon = androidx.compose.ui.graphics.Path().apply {
-            moveTo(cx - bw / 2f, 0f)
-            lineTo(cx + bw / 2f, 0f)
-            lineTo(cx + bw / 2f, bh)
-            lineTo(cx, bh - bw * 0.44f)
-            lineTo(cx - bw / 2f, bh)
-            close()
-        }
-        drawPath(ribbon, ribbonColor.copy(alpha = if (hot) 0.95f else 0.55f))
-    }
 }
 
 /**
@@ -196,60 +174,6 @@ private fun PageBookmarkRibbon(color: Color) {
             topLeft = Offset(cx - bw / 2f, 0f),
             size = Size(1.6f, bh - bw * 0.22f)
         )
-    }
-}
-
-/** 正文整体下拉：锁定向下的竖直拖动，松手回调「有没有拉够」 */
-private fun Modifier.pullDownGesture(
-    chrome: Boolean,
-    pullNeed: Float,
-    pullCap: Float,
-    onMove: (Float) -> Unit,
-    onEnd: (Boolean) -> Unit
-): Modifier = this.pointerInput(chrome, pullNeed, pullCap) {
-    awaitEachGesture {
-        val d0 = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-        if (chrome) return@awaitEachGesture
-        var dy = 0f
-        var lock = false
-        var giveUp = false
-        while (true) {
-            val ev = awaitPointerEvent(PointerEventPass.Initial)
-            val ch = ev.changes.firstOrNull { it.id == d0.id } ?: break
-            // 正文那边已经长按起选了：这条下拉手势立刻作废，别和拖选抢
-            if (TextSelBusy.on) {
-                if (lock) { dy = 0f; onMove(0f) }
-                lock = false
-                giveUp = true
-                break
-            }
-            val sy = ch.position.y - d0.position.y
-            val sx = ch.position.x - d0.position.x
-            if (!lock) {
-                // 竖直先起来就锁死这条手势；小指头滑的那点也算进下拉距离，
-                // 不然「先滑 18dp 才开始计数」，实际要拉的距离比设定的阈值长一截
-                if (sy > 12.dp.toPx() && kotlin.math.abs(sy) > kotlin.math.abs(sx) * 1.4f) {
-                    lock = true
-                    dy = sy.coerceIn(0f, pullCap)
-                    PullBusy.on = true
-                    onMove(dy)
-                } else if (sy < -10.dp.toPx()) break
-            } else {
-                ch.consume()
-                dy = (dy + ch.positionChangeIgnoreConsumed().y).coerceIn(0f, pullCap)
-                onMove(dy)
-            }
-            if (!ch.pressed) {
-                // 抬手这一下也要吃掉，否则正文那边会把它当成一次点击、顺手把菜单翻出来
-                if (lock) ch.consume()
-                break
-            }
-        }
-        if (lock && !giveUp) {
-            PullBusy.lastAt = System.currentTimeMillis()
-            onEnd(dy >= pullNeed)
-        }
-        PullBusy.on = false
     }
 }
 
@@ -437,6 +361,20 @@ fun ReaderScreen(
     // 统计页「当前听书」要显示书名，这里先备一份，别在朗读回调里去读文件
     val listenBook = remember(bookId) { cleanTitle(Library.book(bookId)?.title ?: "") }
 
+    // 阅读时长累计：进页起每 5 秒结算一次整秒到统计；离开页面时在 onDispose 里把不足 5 秒的余量一并落盘
+    LaunchedEffect(Unit) {
+        if (h.lastTickMs.value == 0L) h.lastTickMs.value = nowMillis()
+        while (true) {
+            delay(5000)
+            val now = nowMillis()
+            val elapsed = now - h.lastTickMs.value
+            if (elapsed >= 5000L) {
+                Stats.addSeconds(elapsed / 1000L)
+                h.lastTickMs.value = now
+            }
+        }
+    }
+
     // 排版好了就把分页交给朗读器：它按行切句、算高亮行区间；改字号边距会再交一次
     LaunchedEffect(pages, h.cur.value, h.meta.value.size) {
         if (Read.on && Read.bookId == bookId && Read.chapter == h.cur.value && pages.isNotEmpty()) {
@@ -473,7 +411,6 @@ fun ReaderScreen(
         }
         if (h.meta.value.isEmpty()) h.meta.value = Library.fetchChapters(bookId)
         AppLog.i("reader", "打开 book=$bookId ch=${h.cur.value} 目录=${h.meta.value.size} 首章=${nowMillis() - t0}ms")
-        Stats.addSeconds(0)
     }
 
     // 换章：当前章先同步读出（一缺章就是白屏），前后几章按「由近及远」补，
@@ -603,6 +540,9 @@ fun ReaderScreen(
             val p = ReadProgress(bookId, curS.value, pageS.value, pagesS.value, pctS.value, nowMillis(), "")
             Library.saveProgress(p)
             Stats.setProgress(bookId, curS.value, pctS.value)
+            // 把最后不足 5 秒的停留余量一并结算进阅读时长统计
+            val remain = nowMillis() - h.lastTickMs.value
+            if (remain > 1000L) Stats.addSeconds(remain / 1000L)
         }
     }
 
@@ -621,62 +561,11 @@ fun ReaderScreen(
     val title = chapter?.title ?: h.meta.value.getOrNull(h.cur.value)?.title ?: "读取中…"
     val bookName = cleanTitle(Library.book(bookId)?.title ?: h.meta.value.firstOrNull()?.title ?: "")
 
-    // 下拉正文：整块阅读区跟着往下走，一条书签绶带从顶沿一起垂下来，
-    // 松手回位；拉过一半就加/取消这一页的书签（照参考项目的下拉加书签）
-    val pull by animateFloatAsState(
-        targetValue = h.pullTo.value,
-        animationSpec = tween(if (h.pulling.value) 0 else 240),
-        label = "pullDown"
-    )
-    val pullNeed = with(density) { 26.dp.toPx() }
-    val pullCap = with(density) { 50.dp.toPx() }
-    // 手势回调一辈子只拿第一帧的 lambda，组合期算出来的 pages / curFrac 在里面都是旧值：
-    // 翻过页再下拉，就会按「第 1 页」的分母记账。这两样走 rememberUpdatedState，每次现读。
-    val pagesNow = rememberUpdatedState(pages)
-    fun flipMarkHere() {
-        val ps = pagesNow.value
-        val frac = if (ps.size <= 1) 0f else h.page.value.toFloat() / ps.lastIndex.toFloat()
-        val snippet = ps.getOrNull(h.page.value)?.let { pageText(it) }?.lineSequence()
-            ?.firstOrNull { it.isNotBlank() }?.trim()?.take(28).orEmpty()
-        // 这里不能用组合期算出来的 markedHere：手势回调一直被第一帧的 lambda 持有，
-        // 读到的是旧值，第二次下拉就会当成「还没加过」再加一条。每次都从本机重新读一遍。
-        val same = Marks.list(bookId).firstOrNull { it.chapter == h.cur.value && abs(it.frac - frac) < 0.03f }
-        if (same != null) {
-            Marks.remove(bookId, same.chapter, same.frac)
-            h.tip.value = "已取消这页的书签"; h.tipTick.value++
-            AppLog.i("mark", "下拉取消书签 ch=${h.cur.value} frac=${(frac * 100).toInt()}%")
-        } else {
-            Marks.add(BookMark(book = bookId, chapter = h.cur.value, frac = frac,
-                title = ps.getOrNull(h.page.value)?.title ?: "", snippet = snippet))
-            h.tip.value = "已加书签 ch${h.cur.value + 1}"; h.tipTick.value++
-            AppLog.i("mark", "下拉加书签 ch=${h.cur.value} frac=${(frac * 100).toInt()}%")
-        }
-        h.markVer.value++
-    }
-
-    // 上下滚动（卷轴）模式：纵向位移归滚动列表，不再挂下拉加书签手势，
-    // 否则向下滚动被误判成下拉绶带、拉过阈值就顺手加/删书签。下拉书签只在分页模式生效。
-    val isScrollMode = settings.pageMode == "scroll"
+    // 下拉加/删书签手势已整体关闭：翻页/滚动过程中纵向位移全部交还正文，不再因下拉误触发书签。
+    // 加/删书签只走手动入口（顶栏书签钮、长按选字条书签钮、书签列表弹窗）。
     Box(Modifier.fillMaxSize()) {
-        // 绶带画在正文下层：正文下移多少，它就从顶沿垂下来多少
-        if (!isScrollMode) {
-            PullRibbon(pull, h.pullTo.value >= pullNeed, paper, emberOf(settings.theme))
-        }
-
         Box(
             Modifier.fillMaxSize()
-                .graphicsLayer { translationY = pull }
-                .then(
-                    if (!isScrollMode) Modifier.pullDownGesture(h.chrome.value, pullNeed, pullCap,
-                        onMove = { d -> PullBusy.on = true; h.pulling.value = true; h.pullTo.value = d },
-                        onEnd = { hit ->
-                            h.pulling.value = false
-                            h.pullTo.value = 0f
-                            PullBusy.on = false
-                            if (hit) flipMarkHere()
-                        })
-                    else Modifier
-                )
                 .onSizeChanged { h.sizePx.value = it }
         ) {
         Box(Modifier.fillMaxSize().background(paper))
@@ -773,8 +662,8 @@ fun ReaderScreen(
             )
         }
 
-        // 这一页有书签：红绶带就常驻在页沿上（下拉过程中由 PullRibbon 画，这里让开）
-        if (markedHere && pull <= 2f) PageBookmarkRibbon(emberOf(settings.theme))
+        // 这一页有书签：红绶带常驻在页沿上
+        if (markedHere) PageBookmarkRibbon(emberOf(settings.theme))
 
         // 卷轴模式的页眉页脚：滚动没有「页」，页码槽改用章进度，其余槽位与分页一致
         if (settings.pageMode == "scroll" && (settings.headerOn || settings.footerOn) && h.sizePx.value.height > 0) {
