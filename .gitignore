@@ -36,3 +36,4 @@ Thumbs.db
 # ── 词典上游原始数据与中间成品（成品入库 dict/，脚本与 README 入库） ──
 tools/dict/src/
 tools/dict/out/
+tools/dict/verify/
