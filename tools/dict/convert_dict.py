@@ -11,6 +11,8 @@ App 端只下载这份成品 JSON，按 Regu.parseDictText 的格式解析，不
             字段：word / pinyin / explanation
   zh-char   mapull/chinese-dictionary 的 character/common/char_common_detail.json
             （裸对象序列，首尾无 []；MIT）字段：char / pronunciations[].explanations[].content
+  zh-ci     pwxcoo/zscn chinese-xinhua 的 ci.json（词语，MIT；数据源自网络抓取整理）
+            字段：ci / explanation
   en-ecdict skywind3000/ECDICT 的 ecdict.csv（CC-BY-4.0，76 万基础版）
             字段：word / phonetic / definition(英) / translation(中) / ... / frq(词频)
             释义优先中文 translation，为空再退英文 definition；有中文优先，再按词频升序裁剪。
@@ -80,6 +82,18 @@ def parse_zh_idiom(path):
     return rows
 
 
+def parse_zh_ci(path):
+    rows = []
+    for o in load_json_loose(path):
+        if not isinstance(o, dict):
+            continue
+        w = clean(o.get("ci"))
+        m = clean(o.get("explanation"))
+        if w:
+            rows.append((w, m))
+    return rows
+
+
 def parse_zh_char(path):
     rows = []
     for o in load_json_loose(path):
@@ -129,11 +143,15 @@ def parse_en_ecdict(path):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--format", action="append",
-                    choices=["zh-idiom", "zh-char", "en-ecdict"])
+                    choices=["zh-idiom", "zh-char", "zh-ci", "en-ecdict"])
     ap.add_argument("--src", action="append", required=True)
     ap.add_argument("--out", required=True)
     ap.add_argument("--max", type=int, default=0, help="最多保留词条数，0 不裁剪")
     ap.add_argument("--min-len", type=int, default=1, help="词条最小长度，默认 1")
+    ap.add_argument("--max-len", type=int, default=0, help="词条最大长度，0 不限制")
+    ap.add_argument("--min-mean", type=int, default=0, help="释义最小长度，0 不限制")
+    ap.add_argument("--max-mean", type=int, default=0, help="释义最大长度，0 不限制")
+    ap.add_argument("--exclude-old", default="", help="旧成品 JSON，剔除其中已有的词（可选）")
     args = ap.parse_args()
 
     formats = args.format or ["en-ecdict"]
@@ -146,8 +164,31 @@ def main():
             zh_rows += parse_zh_idiom(src)
         elif fmt == "zh-char":
             zh_rows += parse_zh_char(src)
+        elif fmt == "zh-ci":
+            zh_rows += parse_zh_ci(src)
         elif fmt == "en-ecdict":
             en_rows += parse_en_ecdict(src)
+
+    old_words = set()
+    if args.exclude_old:
+        for o in load_json_loose(args.exclude_old):
+            if isinstance(o, dict) and o.get("w"):
+                old_words.add(clean(o.get("w")))
+
+    def keep(w, m):
+        if len(w) < args.min_len:
+            return False
+        if args.max_len and len(w) > args.max_len:
+            return False
+        if not m:
+            return False
+        if args.min_mean and len(m) < args.min_mean:
+            return False
+        if args.max_mean and len(m) > args.max_mean:
+            return False
+        if w in old_words:
+            return False
+        return True
 
     seen, out = set(), []
     skipped = 0
@@ -165,7 +206,7 @@ def main():
                 break
     else:
         for w, m in zh_rows:
-            if len(w) < args.min_len or not m:
+            if not keep(w, m):
                 skipped += 1
                 continue
             if w in seen:
