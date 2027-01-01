@@ -741,12 +741,18 @@ object Regu {
         DictCatalog(
             "zh-common", "汉语常用词", "常用字、高频成语与词语释义", "1.0",
             "https://cdn.jsdelivr.net/gh/getMyDream01/-@main/dict/zh-common.json",
-            6735427, 53139, "MIT", "zh"
+            6735427, 53139, "MIT", "zh",
+            source = "mapull/chinese-dictionary",
+            sourceUrl = "https://github.com/mapull/chinese-dictionary",
+            licenseUrl = "https://opensource.org/licenses/MIT"
         ),
         DictCatalog(
             "en-zh", "英汉词典", "英文单词与中文释义（常用词优先）", "1.0",
             "https://cdn.jsdelivr.net/gh/getMyDream01/-@main/dict/en-zh.json",
-            3339354, 50000, "CC-BY-4.0", "en"
+            3339354, 50000, "CC-BY-4.0", "en",
+            source = "skywind3000/ECDICT",
+            sourceUrl = "https://github.com/b40yd/ECDICT",
+            licenseUrl = "https://creativecommons.org/licenses/by/4.0/"
         )
     )
 
@@ -764,7 +770,10 @@ data class DictCatalog(
     val sizeBytes: Long,
     val entryCount: Int,
     val license: String,
-    val lang: String
+    val lang: String,
+    val source: String = "",
+    val sourceUrl: String = "",
+    val licenseUrl: String = ""
 )
 
 enum class DictDlPhase { IDLE, DOWNLOADING, INSTALLING, FAILED, INSTALLED }

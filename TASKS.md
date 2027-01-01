@@ -555,7 +555,8 @@
       - `en-zh`：50000 条 / 3,339,354 字节，源 skywind3000/ECDICT ecdict.csv（有中文优先、词频升序裁剪，CC-BY-4.0）；URL `https://cdn.jsdelivr.net/gh/getMyDream01/-@main/dict/en-zh.json`。
       - 上游原始 CSV/JSON 与中间成品在 `tools/dict/src`、`tools/dict/out`（.gitignore 排除）；脚本 `tools/dict/convert_dict.py`、说明 `tools/dict/README.md` 入库。
     - 第一版未做 SHA-256 校验（自用、CDN 可信），catalog 预留可加字段加固。
-    - ECDICT 为 CC-BY-4.0，需署名；当前卡片只显示协议名，成品内未附 license 文本，后续可在字典页补来源署名。
+    - ECDICT 为 CC-BY-4.0，需署名；**已补（2027-01-02）**：`DictCatalog` 增 `source/sourceUrl/licenseUrl`；离线词库卡片、下载确认卡、页尾「来源与许可」分区均展示来源仓库与协议，来源/协议链接可跳浏览器；页尾注明词表经裁剪转换、CC BY 须署名、MIT 可自由使用。
+    - 页面已去除「导入词库文件」入口：删掉 AddCircle 导入按钮与 importErr 提示；本地遗留词库仅在非空时保留列表与删除，空态不再渲染。
     - 阅读页选中模型仍是整段/整行，`lookupIn` 依赖 charIndex 选区；当前整段精确 + 段内最长优先，单字精确选区命中待选区模型打通后增强。
     - 编译 `:androidApp:compileDebugKotlin` 通过；本轮未出包，release R8 待出包指令；出包前 dexdump 复测寄存器。
     - 注：git 本地未走系统代理（127.0.0.1:10808），已给本仓库配 `http.proxy/https.proxy`；push 凭证走 Windows 凭据管理器。

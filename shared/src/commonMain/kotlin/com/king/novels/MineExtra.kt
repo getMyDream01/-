@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -19,18 +20,27 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.TextStyle
@@ -99,9 +109,159 @@ internal fun TwoFieldDialog(
     }
 }
 
-/** 卡内一格输入：白底、圆角、贴纸色的光标 */
+/** 规则导入弹窗：粘贴 / 选本地文件 / 在线网址拉取 Legado / Lumi 规则 JSON，导入后展示条数 */
 @Composable
-private fun FieldBox(value: String, hint: String, onChange: (String) -> Unit) {
+private fun ImportRuleDialog(
+    title: String,
+    onCancel: () -> Unit,
+    onImport: (json: String) -> Regu.RuleImportResult
+) {
+    var text by remember { mutableStateOf("") }
+    var url by remember { mutableStateOf("") }
+    var note by remember { mutableStateOf("") }
+    var pickedName by remember { mutableStateOf("") }
+    var fetching by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    MdDialogSurface {
+        Text(title, fontSize = 20.sp, fontWeight = FontWeight.Medium, color = Jin.ink)
+        Spacer(Modifier.height(10.dp))
+        // 在线网址拉取行
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                Modifier.weight(1f).clip(RoundedCornerShape(12.dp))
+                    .background(Jin.paper).padding(horizontal = 12.dp, vertical = 10.dp)
+            ) {
+                if (url.isEmpty()) {
+                    Text("在线规则 JSON 网址 https://…", fontSize = 13.sp, color = Jin.inkFaint)
+                }
+                BasicTextField(
+                    value = url, onValueChange = { url = it; note = "" },
+                    textStyle = TextStyle(fontSize = 13.sp, color = Jin.ink),
+                    cursorBrush = SolidColor(Jin.ember),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+            Spacer(Modifier.width(8.dp))
+            MdTonalButton(
+                if (fetching) "拉取中" else "拉取",
+                enabled = url.isNotBlank() && !fetching
+            ) {
+                scope.launch {
+                    fetching = true
+                    note = "正在拉取…"
+                    val t = Regu.fetchRuleText(url)
+                    fetching = false
+                    if (t != null) {
+                        text = t
+                        pickedName = ""
+                        note = "已从网址拉取，可核对后导入"
+                    } else {
+                        note = "网址拉取失败，检查网络或链接"
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(10.dp))
+        Box(
+            Modifier.fillMaxWidth().heightIn(min = 120.dp, max = 180.dp)
+                .clip(RoundedCornerShape(12.dp)).background(Jin.paper).padding(12.dp)
+        ) {
+            if (text.isEmpty()) {
+                Text("粘贴 Legado / Lumi 规则 JSON，或从本地选 .json/.txt 文件", fontSize = 13.sp, color = Jin.inkFaint)
+            }
+            BasicTextField(
+                value = text, onValueChange = { text = it; note = ""; pickedName = "" },
+                textStyle = TextStyle(fontSize = 13.sp, color = Jin.ink),
+                cursorBrush = SolidColor(Jin.ember),
+                singleLine = false,
+                maxLines = 8,
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+        if (pickedName.isNotEmpty()) {
+            Spacer(Modifier.height(6.dp))
+            Text("已读取：$pickedName", fontSize = 12.sp, color = Jin.inkSoft)
+        }
+        if (note.isNotEmpty()) {
+            Spacer(Modifier.height(8.dp))
+            Text(note, fontSize = 13.sp, color = Jin.ember)
+        }
+        Spacer(Modifier.height(16.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            MdTonalButton("选文件") {
+                pickTextFile { t ->
+                    if (t != null) {
+                        text = t.text
+                        pickedName = t.fileName
+                        note = ""
+                    }
+                }
+            }
+            Spacer(Modifier.width(8.dp))
+            MdTonalButton("取消", onClick = onCancel)
+            Spacer(Modifier.width(8.dp))
+            MdPrimaryButton("导入", enabled = text.isNotBlank()) {
+                val r = onImport(text.trim())
+                note = if (r.added == 0 && r.updated == 0 && r.skipped == 0) {
+                    "没解析到有效规则，检查 JSON 格式"
+                } else {
+                    "新增 ${r.added} · 更新 ${r.updated} · 跳过 ${r.skipped}"
+                }
+            }
+        }
+    }
+}
+
+/** 目录规则弹窗：名称 + 章节正则 + 分卷正则 + 示例；取消 / 重置 / 保存 */
+@Composable
+internal fun TocRuleDialog(
+    title: String,
+    initName: String,
+    initRule: String,
+    initVolume: String,
+    initExample: String,
+    onCancel: () -> Unit,
+    onOk: (name: String, rule: String, volume: String, example: String) -> Unit
+) {
+    var name by remember { mutableStateOf(initName) }
+    var rule by remember { mutableStateOf(initRule) }
+    var volume by remember { mutableStateOf(initVolume) }
+    var example by remember { mutableStateOf(initExample) }
+    val canSave = name.isNotBlank() && rule.isNotBlank()
+    MdDialogSurface {
+        Text(title, fontSize = 20.sp, fontWeight = FontWeight.Medium, color = Jin.ink)
+        Spacer(Modifier.height(10.dp))
+        FieldBox(name, "名称（如：第X章）") { name = it }
+        Spacer(Modifier.height(8.dp))
+        FieldBox(rule, "章节正则，例如 ^第[0-9零一二三四五六七八九十百]+章.*$") { rule = it }
+        Spacer(Modifier.height(8.dp))
+        FieldBox(volume, "分卷正则（可留空）") { volume = it }
+        Spacer(Modifier.height(8.dp))
+        FieldBox(example, "示例标题行（可留空）", multiline = true) { example = it }
+        Spacer(Modifier.height(16.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            MdTonalButton("取消", onClick = onCancel)
+            Spacer(Modifier.width(8.dp))
+            MdOutlinedButton("重置", onClick = {
+                name = initName; rule = initRule; volume = initVolume; example = initExample
+            })
+            Spacer(Modifier.width(8.dp))
+            MdPrimaryButton("保存", enabled = canSave) {
+                onOk(name.trim(), rule.trim(), volume.trim(), example.trim())
+            }
+        }
+    }
+}
+
+/** 卡内一格输入：白底、圆角、贴纸色的光标；multiline 时允许多行 */
+@Composable
+private fun FieldBox(
+    value: String,
+    hint: String,
+    multiline: Boolean = false,
+    onChange: (String) -> Unit
+) {
     Box(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Jin.paper)
             .padding(horizontal = 12.dp, vertical = 10.dp)
@@ -111,9 +271,20 @@ private fun FieldBox(value: String, hint: String, onChange: (String) -> Unit) {
             value = value, onValueChange = onChange,
             textStyle = TextStyle(fontSize = 14.sp, color = Jin.ink),
             cursorBrush = SolidColor(Jin.ember),
+            singleLine = !multiline,
+            maxLines = if (multiline) 4 else 1,
             modifier = Modifier.fillMaxWidth()
         )
     }
+}
+
+private fun formatBytes(bytes: Long): String {
+    if (bytes <= 0) return "0 B"
+    val units = listOf("B", "KB", "MB", "GB")
+    var v = bytes.toDouble()
+    var u = 0
+    while (v >= 1024 && u < units.lastIndex) { v /= 1024; u++ }
+    return String.format("%.1f %s", v, units[u])
 }
 
 /** 行尾那枚「×」：删掉这一条 */
@@ -263,100 +434,186 @@ fun MineHistoryBody() {
 
 // ─────────────────────────── 替换净化 ───────────────────────────
 
-/** 替换净化：正则 → 替换为。启用的规则会在每章排版前跑一遍 */
+/** 替换净化：选中文字 → 替换为（空＝删掉）。启用的规则会在每章排版前跑一遍 */
 @Composable
 fun MineReplaceBody() {
     var tick by remember { mutableIntStateOf(0) }
-    var editing by remember { mutableStateOf<Int?>(null) }   // -1 = 新建
-    var sample by remember { mutableStateOf("") }
-    var preview by remember { mutableStateOf("") }
-    val rules = remember(tick) { Regu.replaceRules() }
-
-    MdSection("替换规则") {
-        if (rules.isEmpty()) MdEmpty("还没有规则。下面「新增一条」里写个正则就能用")
-        rules.forEachIndexed { i, r ->
-            MdSwitchItem(
-                title = r.regex,
-                checked = r.on,
-                desc = "→ ${if (r.repl.isBlank()) "（删掉）" else r.repl}"
-            ) { on ->
-                val list = Regu.replaceRules().toMutableList()
-                list[i] = list[i].copy(on = on)
-                Regu.saveReplaceRules(list)
-                AppLog.i("rule", "替换规则 ${if (on) "启用" else "停用"} ${r.regex}")
-                tick++
-            }
-            Box(Modifier.fillMaxWidth().padding(end = 12.dp), contentAlignment = Alignment.CenterEnd) {
-                Row {
-                    Text(
-                        "改", fontSize = 12.sp, color = Jin.ember,
-                        modifier = Modifier.clickable { editing = i }.padding(8.dp)
-                    )
-                    DeleteDot {
-                        val list = Regu.replaceRules().toMutableList()
-                        if (i in list.indices) list.removeAt(i)
-                        Regu.saveReplaceRules(list)
-                        AppLog.i("rule", "删掉替换规则 ${r.regex}")
-                        tick++
-                    }
-                }
-            }
+    var query by remember { mutableStateOf("") }
+    var editing by remember { mutableStateOf<Int?>(null) }
+    var importOpen by remember { mutableStateOf(false) }
+    val all = remember(tick) { Regu.replaceRules() }
+    val bookNames = remember(tick) { Library.books().associate { it.id to it.title } }
+    val q = query.trim()
+    val shown = remember(all, q) {
+        val mapped = all.mapIndexed { idx, r -> idx to r }
+        if (q.isBlank()) mapped else mapped.filter { (_, r) ->
+            r.regex.contains(q, true) || r.repl.contains(q, true)
         }
-        AddCircle("新增一条") { editing = -1 }
     }
 
-    MdSection("试一下") {
+    MdSection("替换净化") {
         Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp)) {
-            FieldBox(sample, "贴一小段正文，看看启用的规则跑完变成什么样") { sample = it }
+            FieldBox(query, "搜索要净化的文字") { query = it }
         }
-        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp), horizontalArrangement = Arrangement.End) {
-            MdSmallPlainButton(Icons.Default.Check, "跑一遍") {
-                preview = Regu.purify(sample)
-                AppLog.i("rule", "试跑替换 入 ${sample.length} 字 → 出 ${preview.length} 字")
-            }
+        if (shown.isEmpty()) {
+            MdEmpty(if (q.isBlank()) "还没有净化规则；阅读时长按正文选中文字即可添加" else "没有匹配「$q」的规则")
         }
-        if (preview.isNotEmpty()) {
-            Text(
-                preview, fontSize = 13.sp, color = Jin.ink,
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp)
+        shown.forEach { (idx, r) ->
+            val scope = if (r.bookId.isBlank()) "全局" else bookNames[r.bookId] ?: "已移除的书"
+            ReplaceRuleRow(
+                rule = r,
+                scope = scope,
+                isFirst = idx == 0,
+                isLast = idx == all.lastIndex,
+                onToggle = { on ->
+                    val list = Regu.replaceRules().toMutableList()
+                    if (idx in list.indices) list[idx] = list[idx].copy(on = on)
+                    Regu.saveReplaceRules(list)
+                    AppLog.i("rule", "替换规则 ${if (on) "启用" else "停用"} ${r.regex}")
+                    tick++
+                },
+                onEdit = { editing = idx },
+                onMoveTop = {
+                    val list = Regu.replaceRules().toMutableList()
+                    if (idx in list.indices) {
+                        val item = list.removeAt(idx)
+                        list.add(0, item)
+                        Regu.saveReplaceRules(list)
+                        tick++
+                    }
+                },
+                onMoveBottom = {
+                    val list = Regu.replaceRules().toMutableList()
+                    if (idx in list.indices) {
+                        val item = list.removeAt(idx)
+                        list.add(item)
+                        Regu.saveReplaceRules(list)
+                        tick++
+                    }
+                },
+                onDelete = {
+                    val list = Regu.replaceRules().toMutableList()
+                    if (idx in list.indices) list.removeAt(idx)
+                    Regu.saveReplaceRules(list)
+                    AppLog.i("rule", "删掉替换规则 ${r.regex}")
+                    tick++
+                }
             )
         }
+        AddCircle("新增一条") { editing = -1 }
+        AddCircle("导入规则 JSON") { importOpen = true }
     }
 
     when (val e = editing) {
         null -> {}
         -1 -> TwoFieldDialog(
-            "新增替换规则", "正则，例如 本章未完，请点击下一页", "",
-            "替换为，留空就是删掉", "",
+            "新增净化规则", "要净化的文字", "", "替换为（留空即删掉）", "",
             onCancel = { editing = null }
-        ) { a, b ->
-            Regu.saveReplaceRules(Regu.replaceRules() + Regu.ReRule(a, b, true))
-            AppLog.i("rule", "新增替换规则 $a → $b")
+        ) { find, repl ->
+            val list = Regu.replaceRules().toMutableList()
+            list += Regu.ReRule(find, repl.take(60), true, true, "")
+            Regu.saveReplaceRules(list)
+            AppLog.i("rule", "落字面量净化规则 $find")
             editing = null; tick++
         }
         else -> {
-            val r = rules.getOrNull(e)
-            if (r == null) editing = null else TwoFieldDialog(
-                "改替换规则", "正则", r.regex, "替换为，留空就是删掉", r.repl,
+            val old = all.getOrNull(e)
+            if (old == null) editing = null else TwoFieldDialog(
+                "改净化规则", "要净化的文字", old.regex, "替换为（留空即删掉）", old.repl,
                 onCancel = { editing = null }
-            ) { a, b ->
+            ) { find, repl ->
                 val list = Regu.replaceRules().toMutableList()
-                if (e in list.indices) list[e] = list[e].copy(regex = a, repl = b)
+                if (e in list.indices) list[e] = list[e].copy(regex = find, repl = repl.take(60))
                 Regu.saveReplaceRules(list)
-                AppLog.i("rule", "改替换规则 $a → $b")
+                AppLog.i("rule", "改净化规则 $find")
                 editing = null; tick++
             }
         }
     }
+
+    if (importOpen) {
+        ImportRuleDialog(
+            "导入净化规则",
+            onCancel = { importOpen = false }
+        ) { json ->
+            val r = Regu.importReplaceRules(json)
+            tick++
+            r
+        }
+    }
+}
+
+/** 单条净化规则行：开关 + 编辑钮 + 三点菜单（置顶/置底/编辑/删除） */
+@Composable
+private fun ReplaceRuleRow(
+    rule: Regu.ReRule,
+    scope: String,
+    isFirst: Boolean,
+    isLast: Boolean,
+    onToggle: (Boolean) -> Unit,
+    onEdit: () -> Unit,
+    onMoveTop: () -> Unit,
+    onMoveBottom: () -> Unit,
+    onDelete: () -> Unit
+) {
+    var menuOpen by remember { mutableStateOf(false) }
+    val badge = if (rule.literal) "字面" else "正则"
+    MdItem(
+        title = rule.regex,
+        desc = "→ ${if (rule.repl.isBlank()) "（删掉）" else rule.repl} · $scope",
+        descMaxLines = 2,
+        badge = badge,
+        chevron = false,
+        onClick = onEdit,
+        trailing = {
+            Switch(
+                checked = rule.on,
+                onCheckedChange = onToggle,
+                colors = SwitchDefaults.colors(
+                    checkedThumbColor = Jin.white,
+                    checkedTrackColor = Jin.ember,
+                    uncheckedThumbColor = Color(0xFFD8D2C6),
+                    uncheckedTrackColor = Jin.hairline.copy(alpha = 0.55f),
+                    uncheckedBorderColor = Color.Transparent
+                ),
+                modifier = Modifier.scale(0.7f)
+            )
+            MdIconButton(Icons.Default.Edit, "编辑", onEdit)
+            Box {
+                MdIconButton(Icons.Default.MoreVert, "更多") { menuOpen = true }
+                DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                    DropdownMenuItem(
+                        text = { Text("置顶", fontSize = 14.sp) },
+                        enabled = !isFirst,
+                        onClick = { menuOpen = false; onMoveTop() }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("置底", fontSize = 14.sp) },
+                        enabled = !isLast,
+                        onClick = { menuOpen = false; onMoveBottom() }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("编辑", fontSize = 14.sp) },
+                        onClick = { menuOpen = false; onEdit() }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("删除", fontSize = 14.sp, color = Jin.ember) },
+                        onClick = { menuOpen = false; onDelete() }
+                    )
+                }
+            }
+        }
+    )
 }
 
 // ─────────────────────────── TXT 目录规则 ───────────────────────────
 
-/** TXT 目录规则：一条正则算一行标题，导入 TXT 切章时先认这些 */
+/** 目录规则：一条正则算一行标题，导入 TXT/纯文本切章时先认这些；可单独开关 */
 @Composable
 fun MineTocBody() {
     var tick by remember { mutableIntStateOf(0) }
     var editing by remember { mutableStateOf<Int?>(null) }
+    var importOpen by remember { mutableStateOf(false) }
     var sample by remember { mutableStateOf("") }
     var result by remember { mutableStateOf("") }
     val rules = remember(tick) { Regu.tocRules() }
@@ -364,24 +621,48 @@ fun MineTocBody() {
     MdSection("章节标题正则") {
         if (rules.isEmpty()) MdEmpty("还没有规则，现在用的是内置的「第X章」那几条")
         rules.forEachIndexed { i, r ->
-            MdItem(title = r, chevron = false)
-            Box(Modifier.fillMaxWidth().padding(end = 12.dp), contentAlignment = Alignment.CenterEnd) {
-                Row {
-                    Text(
-                        "改", fontSize = 12.sp, color = Jin.ember,
-                        modifier = Modifier.clickable { editing = i }.padding(8.dp)
-                    )
-                    DeleteDot {
-                        val list = Regu.tocRules().toMutableList()
-                        if (i in list.indices) list.removeAt(i)
+            TocRuleRow(
+                rule = r,
+                index = i,
+                isFirst = i == 0,
+                isLast = i == rules.lastIndex,
+                onToggle = { v ->
+                    val list = Regu.tocRules().toMutableList()
+                    if (i in list.indices) list[i] = list[i].copy(enable = v)
+                    Regu.saveTocRules(list)
+                    AppLog.i("toc", "目录规则 ${r.name} ${if (v) "启用" else "停用"}")
+                    tick++
+                },
+                onEdit = { editing = i },
+                onMoveTop = {
+                    val list = Regu.tocRules().toMutableList()
+                    if (i in list.indices) {
+                        val item = list.removeAt(i)
+                        list.add(0, item)
                         Regu.saveTocRules(list)
-                        AppLog.i("toc", "删掉目录规则 $r")
                         tick++
                     }
+                },
+                onMoveBottom = {
+                    val list = Regu.tocRules().toMutableList()
+                    if (i in list.indices) {
+                        val item = list.removeAt(i)
+                        list.add(item)
+                        Regu.saveTocRules(list)
+                        tick++
+                    }
+                },
+                onDelete = {
+                    val list = Regu.tocRules().toMutableList()
+                    if (i in list.indices) list.removeAt(i)
+                    Regu.saveTocRules(list)
+                    AppLog.i("toc", "删掉目录规则 ${r.name}")
+                    tick++
                 }
-            }
+            )
         }
         AddCircle("新增一条") { editing = -1 }
+        AddCircle("导入规则 JSON") { importOpen = true }
     }
 
     MdSection("试一下") {
@@ -402,39 +683,249 @@ fun MineTocBody() {
 
     when (val e = editing) {
         null -> {}
-        -1 -> OneFieldDialog("新增目录规则", "正则，例如 ^第[0-9零一二三四五六七八九十百]+章.*$", "", onCancel = { editing = null }) { a ->
-            Regu.saveTocRules(Regu.tocRules() + a)
-            AppLog.i("toc", "新增目录规则 $a")
+        -1 -> TocRuleDialog(
+            "新增目录规则", "", "", "", "",
+            onCancel = { editing = null }
+        ) { name, rule, volume, example ->
+            Regu.saveTocRules(Regu.tocRules() + Regu.TocRule(name.ifBlank { "规则" }, rule, true, volume, example))
+            AppLog.i("toc", "新增目录规则 $rule")
             editing = null; tick++
         }
-        else -> OneFieldDialog("改目录规则", "正则", rules.getOrNull(e).orEmpty(), onCancel = { editing = null }) { a ->
-            val list = Regu.tocRules().toMutableList()
-            if (e in list.indices) list[e] = a
-            Regu.saveTocRules(list)
-            AppLog.i("toc", "改目录规则 $a")
-            editing = null; tick++
+        else -> {
+            val old = rules.getOrNull(e)
+            if (old == null) editing = null else TocRuleDialog(
+                "改目录规则", old.name, old.rule, old.volumeRule, old.example,
+                onCancel = { editing = null }
+            ) { name, rule, volume, example ->
+                val list = Regu.tocRules().toMutableList()
+                if (e in list.indices) list[e] = list[e].copy(
+                    name = name.ifBlank { old.name }, rule = rule, volumeRule = volume, example = example
+                )
+                Regu.saveTocRules(list)
+                AppLog.i("toc", "改目录规则 $rule")
+                editing = null; tick++
+            }
+        }
+    }
+
+    if (importOpen) {
+        ImportRuleDialog(
+            "导入目录规则",
+            onCancel = { importOpen = false }
+        ) { json ->
+            val r = Regu.importTocRules(json)
+            tick++
+            r
         }
     }
 }
 
+/** 单条目录规则行：开关 + 编辑钮 + 三点菜单（置顶/置底/编辑/删除） */
+@Composable
+private fun TocRuleRow(
+    rule: Regu.TocRule,
+    index: Int,
+    isFirst: Boolean,
+    isLast: Boolean,
+    onToggle: (Boolean) -> Unit,
+    onEdit: () -> Unit,
+    onMoveTop: () -> Unit,
+    onMoveBottom: () -> Unit,
+    onDelete: () -> Unit
+) {
+    var menuOpen by remember { mutableStateOf(false) }
+    val desc = buildList {
+        add(rule.rule)
+        if (rule.volumeRule.isNotBlank()) add("卷：${rule.volumeRule}")
+    }.joinToString(" · ")
+    MdItem(
+        title = rule.name.ifBlank { "规则 ${index + 1}" },
+        desc = desc,
+        descMaxLines = 2,
+        chevron = false,
+        onClick = onEdit,
+        trailing = {
+            Switch(
+                checked = rule.enable,
+                onCheckedChange = onToggle,
+                colors = SwitchDefaults.colors(
+                    checkedThumbColor = Jin.white,
+                    checkedTrackColor = Jin.ember,
+                    uncheckedThumbColor = Color(0xFFD8D2C6),
+                    uncheckedTrackColor = Jin.hairline.copy(alpha = 0.55f),
+                    uncheckedBorderColor = Color.Transparent
+                ),
+                modifier = Modifier.scale(0.7f)
+            )
+            MdIconButton(Icons.Default.Edit, "编辑", onEdit)
+            Box {
+                MdIconButton(Icons.Default.MoreVert, "更多") { menuOpen = true }
+                DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                    DropdownMenuItem(
+                        text = { Text("置顶", fontSize = 14.sp) },
+                        enabled = !isFirst,
+                        onClick = { menuOpen = false; onMoveTop() }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("置底", fontSize = 14.sp) },
+                        enabled = !isLast,
+                        onClick = { menuOpen = false; onMoveBottom() }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("编辑", fontSize = 14.sp) },
+                        onClick = { menuOpen = false; onEdit() }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("删除", fontSize = 14.sp, color = Jin.ember) },
+                        onClick = { menuOpen = false; onDelete() }
+                    )
+                }
+            }
+        }
+    )
+}
+
 // ─────────────────────────── 字典规则 ───────────────────────────
 
-/** 字典规则：自建词表。阅读时长按取到的词来查，词表里有的才给释义 */
+
+/** 字典：在线词典走浏览器；已下载词库落盘后可在本地查、可删除；本地另存的词条在「我的词条」里查 */
 @Composable
 fun MineDictBody() {
     var tick by remember { mutableIntStateOf(0) }
     var editing by remember { mutableStateOf<Int?>(null) }
+    var confirmCat by remember { mutableStateOf<DictCatalog?>(null) }
+    val scope = rememberCoroutineScope()
+    val uriHandler = androidx.compose.ui.platform.LocalUriHandler.current
     val words = remember(tick) { Regu.words() }
+    val packs = remember(tick) { Regu.dictPacks() }
 
-    MdSection("词条 ${words.size} 条") {
+    MdSection("离线词库") {
+        Regu.dictCatalog().forEach { cat ->
+            val installed = Regu.dictInstalled(cat.id)
+            val st = DictDl.state(cat.id)
+            val downloading = st.phase == DictDlPhase.DOWNLOADING || st.phase == DictDlPhase.INSTALLING
+            Column(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Jin.card)
+                    .padding(horizontal = 13.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        cat.name, fontSize = 15.sp, color = Jin.ink, fontWeight = FontWeight.Medium,
+                        modifier = Modifier.weight(1f)
+                    )
+                    when {
+                        installed != null -> Text("已安装 · ${installed.count} 条", fontSize = 12.sp, color = Jin.ember)
+                        downloading -> Text(
+                            if (st.total > 0) "${formatBytes(st.bytes)} / ${formatBytes(st.total)}" else "下载中",
+                            fontSize = 12.sp, color = Jin.inkSoft
+                        )
+                        else -> Text(
+                            if (st.phase == DictDlPhase.FAILED) "重试" else "下载",
+                            fontSize = 12.sp, color = Jin.ember,
+                            modifier = Modifier.clickable { confirmCat = cat }
+                        )
+                    }
+                }
+                Text(cat.desc, fontSize = 12.sp, color = Jin.inkSoft.copy(alpha = 0.8f))
+                Text(
+                    "v${cat.version}" + if (cat.entryCount > 0) " · ${cat.entryCount} 条" else "",
+                    fontSize = 11.sp, color = Jin.inkFaint
+                )
+                if (cat.source.isNotBlank()) {
+                    val srcMod = if (cat.sourceUrl.isNotBlank()) {
+                        Modifier.clickable { runCatching { uriHandler.openUri(cat.sourceUrl) } }
+                    } else Modifier
+                    Text(
+                        "来源：${cat.source} · ${cat.license}",
+                        fontSize = 11.sp, color = Jin.ember.copy(alpha = 0.8f),
+                        modifier = srcMod
+                    )
+                }
+                if (downloading) {
+                    val prog = if (st.total > 0) (st.bytes.toFloat() / st.total).coerceIn(0f, 1f) else 0f
+                    LinearProgressIndicator(progress = { prog }, modifier = Modifier.fillMaxWidth())
+                }
+                st.error?.let { Text(it, fontSize = 12.sp, color = Jin.ember) }
+                if (installed != null) {
+                    Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
+                        DeleteDot { DictDl.remove(cat.id); tick++ }
+                    }
+                }
+            }
+        }
+    }
+
+    confirmCat?.let { cat ->
+        MdDialogSurface {
+            Text("下载词包", fontSize = 20.sp, fontWeight = FontWeight.Medium, color = Jin.ink)
+            Spacer(Modifier.height(10.dp))
+            Text(cat.name, fontSize = 15.sp, color = Jin.ink, fontWeight = FontWeight.Medium)
+            Text(cat.desc, fontSize = 13.sp, color = Jin.inkSoft)
+            if (cat.sizeBytes > 0) {
+                Text("大小：${formatBytes(cat.sizeBytes)}", fontSize = 12.sp, color = Jin.inkFaint)
+            }
+            if (cat.source.isNotBlank()) {
+                val srcMod = if (cat.sourceUrl.isNotBlank()) {
+                    Modifier.clickable { runCatching { uriHandler.openUri(cat.sourceUrl) } }
+                } else Modifier
+                Text(
+                    "来源：${cat.source}", fontSize = 12.sp, color = Jin.ember.copy(alpha = 0.8f),
+                    modifier = srcMod
+                )
+            }
+            val licMod = if (cat.licenseUrl.isNotBlank()) {
+                Modifier.clickable { runCatching { uriHandler.openUri(cat.licenseUrl) } }
+            } else Modifier
+            Text(
+                "许可：${cat.license}", fontSize = 12.sp, color = Jin.inkFaint,
+                modifier = licMod
+            )
+            Spacer(Modifier.height(16.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                MdTonalButton("取消") { confirmCat = null }
+                Spacer(Modifier.width(8.dp))
+                MdPrimaryButton("下载") {
+                    confirmCat = null
+                    scope.launch { DictDl.install(cat); tick++ }
+                }
+            }
+        }
+    }
+
+    val catalogIds = remember { Regu.dictCatalog().map { it.id }.toSet() }
+    val localPacks = remember(tick) { packs.filter { it.id !in catalogIds } }
+
+    if (localPacks.isNotEmpty()) {
+        MdSection("本地词库 ${localPacks.size} 个") {
+            localPacks.forEach { p ->
+                MdItem(
+                    title = p.name,
+                    desc = "${p.count} 条 · ${formatBytes(p.sizeBytes)}",
+                    chevron = false,
+                    trailing = {
+                        DeleteDot {
+                            Regu.deleteDictPack(p.id)
+                            AppLog.i("dict", "删掉词库 ${p.name}")
+                            tick++
+                        }
+                    }
+                )
+            }
+        }
+    }
+
+    MdSection("我的词条 ${words.size} 条") {
         if (words.isEmpty()) MdEmpty("还没有词条。加几条人名、地名、功法名，长按正文就能查")
         words.forEachIndexed { i, w ->
-            MdItem(title = w.word, desc = w.mean, chevron = false)
-            Box(Modifier.fillMaxWidth().padding(end = 12.dp), contentAlignment = Alignment.CenterEnd) {
-                Row {
+            MdItem(
+                title = w.word,
+                desc = w.mean,
+                chevron = false,
+                trailing = {
                     Text(
                         "改", fontSize = 12.sp, color = Jin.ember,
-                        modifier = Modifier.clickable { editing = i }.padding(8.dp)
+                        modifier = Modifier.clickable { editing = i }.padding(horizontal = 6.dp, vertical = 8.dp)
                     )
                     DeleteDot {
                         val list = Regu.words().toMutableList()
@@ -444,14 +935,32 @@ fun MineDictBody() {
                         tick++
                     }
                 }
-            }
+            )
         }
         AddCircle("新增词条") { editing = -1 }
     }
 
     MdSection("怎么用") {
-        MdItem("长按正文取词", desc = "在阅读页长按一行，取到词表里的词就弹释义", chevron = false)
-        MdItem("认词顺序", desc = "从四字往下找，命中最长的那个", chevron = false)
+        MdItem("长按正文取词", desc = "在阅读页长按一行，取到词条里的词就弹释义", chevron = false)
+        MdItem("认词顺序", desc = "个人词条优先，再从已下载词库里找最长匹配", chevron = false)
+    }
+
+    MdSection("来源与许可") {
+        Regu.dictCatalog().forEach { cat ->
+            MdItem(
+                title = cat.name,
+                desc = "来源：${cat.source} · ${cat.license}",
+                chevron = false,
+                onClick = if (cat.sourceUrl.isNotBlank()) {
+                    { runCatching { uriHandler.openUri(cat.sourceUrl) } }
+                } else null
+            )
+        }
+        Text(
+            "词表经离线脚本裁剪、去重与格式转换，释义归原作者所有；CC BY 4.0 须保留署名，MIT 可自由使用。",
+            fontSize = 11.sp, color = Jin.inkFaint,
+            modifier = Modifier.padding(horizontal = 13.dp, vertical = 4.dp)
+        )
     }
 
     when (val e = editing) {
@@ -487,7 +996,7 @@ private val tagPalette = listOf(
     "墨" to 0xFF3A3A38.toInt()
 )
 
-/** 标签规则：划线用哪几种颜色。改完回阅读页长按划线就按这里的颜色来 */
+/** 重点划线：正文长按可打的几种颜色标签。改完回阅读页长按划线就按这里的颜色来 */
 @Composable
 fun MineTagsBody() {
     var tick by remember { mutableIntStateOf(0) }
@@ -496,29 +1005,24 @@ fun MineTagsBody() {
     var nameDraft by remember { mutableStateOf("") }
     val tags = remember(tick) { Regu.tags() }
 
-    MdSection("标签 ${tags.size} 个") {
+    MdSection("重点划线 ${tags.size} 个") {
         tags.forEachIndexed { i, t ->
             MdItem(
                 title = t.name,
                 desc = "选中后在正文该行铺一层它的底色",
-                icon = null,
+                chevron = false,
                 trailing = {
                     Box(
                         Modifier.size(18.dp).clip(CircleShape).background(Color(t.argb))
                     )
-                    Spacer(Modifier.width(6.dp))
-                },
-                onClick = null
-            )
-            Box(Modifier.fillMaxWidth().padding(end = 12.dp), contentAlignment = Alignment.CenterEnd) {
-                Row {
+                    Spacer(Modifier.width(12.dp))
                     Text(
                         "改", fontSize = 12.sp, color = Jin.ember,
                         modifier = Modifier.clickable {
                             nameDraft = t.name
                             pickColor = tagPalette.indexOfFirst { it.second == t.argb }.coerceAtLeast(0)
                             editing = i
-                        }.padding(8.dp)
+                        }.padding(horizontal = 6.dp, vertical = 8.dp)
                     )
                     DeleteDot {
                         val list = Regu.tags().toMutableList()
@@ -528,9 +1032,9 @@ fun MineTagsBody() {
                         tick++
                     }
                 }
-            }
+            )
         }
-        AddCircle("新增标签") {
+        AddCircle("新增划线标签") {
             nameDraft = ""
             pickColor = 0
             editing = -1
@@ -544,7 +1048,7 @@ fun MineTagsBody() {
 
     if (editing != null) {
         MdDialogSurface {
-            Text(if (editing == -1) "新增标签" else "改标签", fontSize = 20.sp, fontWeight = FontWeight.Medium, color = Jin.ink)
+            Text(if (editing == -1) "新增划线标签" else "改划线标签", fontSize = 20.sp, fontWeight = FontWeight.Medium, color = Jin.ink)
             Spacer(Modifier.height(10.dp))
             FieldBox(nameDraft, "标签名，例如 重点") { nameDraft = it }
             Spacer(Modifier.height(12.dp))
