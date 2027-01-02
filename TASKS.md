@@ -884,3 +884,13 @@
     - **遗留边界**：分组视图下目标书所在组未展开、格子不渲染时无坐标（winTop=null 兜底返回），不自动切回"全部"（属行为变更，待拍板）。未递增版本号、未出 release；待出包指令统一打 R8 混淆包并清 dist 旧包。
 
   - [x] **三十六轮：release 出包 3.42.46 (253)**：R8 混淆 + shrinkResources，复用 debug 签名；模拟器装机核对 versionCode=253/versionName=3.42.46，无 FATAL/VerifyError；交付目录与工程 dist 各留最近 5 个 APK。
+
+  - [~] **三十七轮：返回书架定位循环修复（点开时固定位置，2027-01-03）**：
+    - **问题**：真机 3.42.46 从阅读/详情返回书架后，定位 effect 连续多次 `[shelf] 定位回书架书`，滚动位置在两组值间反复来回，上下滑动被反复介入、"好像一直在定位"。
+    - **根因**：原定位依赖返回后实测的格子 window 坐标 `bookPos[lastId]`（effect key 含 shelfLastTop）；`scrollTo` 改变滚动→格子重测→`bookPos` 刷新→effect 重跑→再 scrollTo，形成闭环；且无完成锁，落位后坐标刷新/手动滚动仍被介入。日志首帧 `contentTop=244 cur=244` 本已在视口内，容差 `contentTop<cur+8` 仍触发 scroll 160 把位置挪走。
+    - **改法（对齐用户口径：点开书瞬间就定位置，返回后直接落位，不在返回后再测坐标找位置）**：
+      - `ShelfState` 新增 `bookTop`（点开瞬间格子在滚动内容内的 top，px）。书架点击 `onContinue/onDetail` 时用 `bookPos[id]-containerTop+scrollState.value` 记下来，同时清空落位锁 `locatedId`。
+      - 定位 effect 去掉对 `shelfLastTop` 的依赖（不再被返回后坐标刷新反复触发）；改用 `ShelfState.bookTop` 判断是否在视口内；新增 `locatedId` 完成锁——同一本书校正/落位一次后即锁死，后续坐标刷新、手动滚动不再介入；校正只做一次，不等下一帧测量再判。
+      - 非书架入口（`openReader` 书签/继续阅读、导入 455/570）清 `bookTop=0`：只恢复滚动偏移、不校正位置，避免拿上次记录把书架拉回顶部。
+    - **边界**：`scrollRestored` 仍是组合存活期只恢复一次（既有行为，未扩大改动）；分组未展开目标格不渲染时仍无定位；多书屏外飞出场景待真机/样本目视验收。
+    - **出包**：release 3.42.47 (versionCode 254)，R8 混淆 + shrinkResources，复用 debug 签名；模拟器装机核对 versionCode=254/versionName=3.42.47，无 FATAL/VerifyError，书架空态 + 四格 dock 正常。交付目录与工程 dist 各留最近 5 个 APK。

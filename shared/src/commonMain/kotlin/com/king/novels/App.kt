@@ -218,6 +218,9 @@ object ShelfChrome {
 object ShelfState {
     var scroll by mutableStateOf(0)
     var lastId by mutableStateOf("")
+    // 点开书的瞬间，该格在滚动内容内的 top（px）；返回书架后直接按此落位，
+    // 不再在返回后重新测量 window 坐标反推，避免滚动中坐标反复刷新造成定位循环
+    var bookTop by mutableStateOf(0f)
 }
 
 /** 批量导入：并发路数与单本解析超时（毫秒），超时放弃该本不堵后续 */
@@ -453,6 +456,7 @@ fun AppRoot() {
                 Library.refresh()
                 applyBooks()
                 ShelfState.lastId = b.id
+                ShelfState.bookTop = 0f
                 novel = b.id
                 Prefs.put("lastNovel", b.id)
                 chapters = Library.chapters(b.id)
@@ -568,6 +572,7 @@ fun AppRoot() {
                                             applyBooks()
                                             // 成功一本就把它滚进可视区：标题旁定位到刚导入的新书
                                             ShelfState.lastId = book.id
+                                            ShelfState.bookTop = 0f
                                         } else failed.add(item.name)
                                         importDone++
                                     }
@@ -630,8 +635,9 @@ fun AppRoot() {
     fun openReader(n: String, idx: Int) {
         Prefs.put("lastNovel", n); Prefs.put("lastIndex", idx.toString())
         // 记录当前书：返回书架后据此把封面格滚进可视区（书架内点击已记 scroll，这里补 lastId，
-        // 覆盖阅读记录/书签/继续阅读等非书架入口）
+        // 覆盖阅读记录/书签/继续阅读等非书架入口）；非书架入口没记 bookTop，清掉避免拿上次位置校正
         ShelfState.lastId = n
+        ShelfState.bookTop = 0f
         // 从详情页 / 宫格点进来的书不一定是「当前书」，目录先换成它的，
         // 否则阅读页拿到的还是上一本的分章，第一屏就是空的
         novel = n
@@ -1412,7 +1418,7 @@ private fun LibScreen(
         (scrollState.value / 48.dp.toPx()).coerceIn(0f, 1f)
     }
     val pageScope = rememberCoroutineScope()
-    // 每本书在滚动内容内的顶部 window 坐标（px），由网格格子回写；返回后据此判断被点书是否在视口内
+    // 每本书格子的 window top（px），由格子回写；点开书瞬间取它换算内容内偏移 bookTop
     val bookPos = remember { mutableStateMapOf<String, Float>() }
     // 视口容器在 window 中的 top，用于把格子 window 坐标换算成滚动内容内偏移
     var containerTop by remember { mutableFloatStateOf(0f) }
@@ -1420,15 +1426,14 @@ private fun LibScreen(
     val padPx = with(LocalDensity.current) { 24.dp.toPx() }
     // 离开书架时记录的滚动偏移，本组合只恢复一次；避免定位 effect 重跑时把已滚好的位置反复拉回
     var scrollRestored by remember { mutableStateOf(false) }
-    // 返回书架后，若被点的书（ShelfState.lastId）因重排跑到视口外，先把它滚进可见区再让封面飞回：
+    // 已完成落位的书：同一本书返回后只自动校正一次，落位后即锁死，后续坐标刷新 / 手动滚动不再介入
+    var locatedId by remember { mutableStateOf("") }
+    // 返回书架后，若被点的书因重排跑到视口外，按点开瞬间记录的 bookTop 把它滚进可见区；
     // 对照 Lumi BookshelfScreen 的 closingBookId + visibleItemsInfo + scrollToItem 定位。
-    // 本工程是普通 Column（非 LazyList），用格子 window 坐标反推内容偏移；位置回写/视口测量是异步的，
-    // 位置、视口、maxValue 任一未就绪就等下一帧（对应键变化后重跑），不强行滚到顶部。
-    // 注意依赖要监听目标书的 top「值」：重排前后 id 不变、仅 top 更新，监听 bookPos.keys 不会触发重跑，
-    // 会拿旧坐标定位造成错位，故把 shelfLastTop 单独提出来做 key。
+    // 位置在点开书时就记到 ShelfState.bookTop，返回后不再重新测 window 坐标反推；
+    // 视口、maxValue 未就绪就等下一帧，不强行滚到顶部。
     val shelfLastId = ShelfState.lastId
-    val shelfLastTop = bookPos[shelfLastId]
-    LaunchedEffect(novels, shelfLastId, shelfLastTop, containerTop, containerH) {
+    LaunchedEffect(novels, shelfLastId, containerTop, containerH) {
         // 先恢复离开书架时的滚动位置，再在恢复后的偏移上判断目标格是否在视口内，避免两次 scrollTo 互相覆盖
         if (!scrollRestored) {
             if (ShelfState.scroll > 0) scrollState.scrollTo(ShelfState.scroll)
@@ -1438,17 +1443,22 @@ private fun LibScreen(
         if (id.isBlank()) return@LaunchedEffect
         // 目标书已不在当前书库（被删 / 被分组筛选隐藏）：放弃定位，不拿残留坐标去滚
         if (novels.none { it.id == id }) return@LaunchedEffect
-        val winTop = shelfLastTop ?: return@LaunchedEffect
+        // 已落位：后续 bookPos 刷新、用户手动滚动都不再介入
+        if (locatedId == id) return@LaunchedEffect
         if (containerH <= 0f || containerTop <= 0f) return@LaunchedEffect
         val max = runCatching { scrollState.maxValue }.getOrDefault(0)
         if (max <= 0f) return@LaunchedEffect
-        val contentTop = winTop - containerTop + scrollState.value
+        // 非书架入口（书签 / 继续阅读 / 导入）没记 bookTop：只恢复滚动，不校正位置，避免被拉回顶部
+        val bookTop = ShelfState.bookTop
+        if (bookTop <= 0f) { locatedId = id; return@LaunchedEffect }
         val cur = scrollState.value
-        if (contentTop < cur + 8f || contentTop > cur + containerH - 8f) {
-            val target = (contentTop - padPx).toInt().coerceIn(0, max)
-            AppLog.i("shelf", "定位回书架书 $id 视口外 contentTop=${contentTop.toInt()} cur=${cur} h=${containerH.toInt()} → scroll $target")
-            scrollState.scrollTo(target)
-        }
+        val inView = bookTop >= cur + 8f && bookTop <= cur + containerH - 8f
+        if (inView) { locatedId = id; return@LaunchedEffect }
+        val target = (bookTop - padPx).toInt().coerceIn(0, max)
+        AppLog.i("shelf", "定位回书架书 $id bookTop=${bookTop.toInt()} cur=${cur} h=${containerH.toInt()} → scroll $target")
+        scrollState.scrollTo(target)
+        // 校正一次即锁死，不等下一帧测量再判，避免滚动中坐标未稳反复滚
+        locatedId = id
     }
     val shelfIdx = novels.let { ns ->
         if (ns.isEmpty()) 0 else ((ui.shelfF.roundToInt() % ns.size) + ns.size) % ns.size
@@ -1579,12 +1589,18 @@ private fun LibScreen(
                         onBookPos = { id, top -> bookPos[id] = top },
                         onContinue = { id, ch ->
                             closeSearch()
-                            ShelfState.scroll = scrollState.value; ShelfState.lastId = id
+                            ShelfState.scroll = scrollState.value
+                            ShelfState.bookTop = (bookPos[id] ?: 0f) - containerTop + scrollState.value
+                            ShelfState.lastId = id
+                            locatedId = ""
                             onContinue(id, ch)
                         },
                         afterChange = { afterChange() },
                         onDetail = { id ->
-                            ShelfState.scroll = scrollState.value; ShelfState.lastId = id
+                            ShelfState.scroll = scrollState.value
+                            ShelfState.bookTop = (bookPos[id] ?: 0f) - containerTop + scrollState.value
+                            ShelfState.lastId = id
+                            locatedId = ""
                             onDetail(id)
                         },
                         onAdd = onImport
