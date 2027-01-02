@@ -13,8 +13,8 @@ android {
         applicationId = "com.king.novels"
         minSdk = 26
         targetSdk = 35
-        versionCode = 252
-        versionName = "3.42.45"
+        versionCode = 253
+        versionName = "3.42.46"
     }
 
     compileOptions {
