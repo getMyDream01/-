@@ -882,3 +882,5 @@
     - **编译/装机回归（emulator-5554）**：`assembleDebug` BUILD SUCCESSFUL；debug 包装机，书架空态 + 四格 dock 正常显示、app 进程存活无崩溃。日志里一条 Segmentation fault 栈来自 shell `toybox grep`（regexec/mstep），非应用 SIGSEGV。
     - **未完成验收**：模拟器重装后应用数据清空、授权映射丢失，SAFE 选择器多选行为不稳定（tap 呈单选），未能凑够 6+ 本样本复现"点开最后一本返回封面飞出屏外"场景；多书屏外定位目视验收留待真机/样本补齐后进行。
     - **遗留边界**：分组视图下目标书所在组未展开、格子不渲染时无坐标（winTop=null 兜底返回），不自动切回"全部"（属行为变更，待拍板）。未递增版本号、未出 release；待出包指令统一打 R8 混淆包并清 dist 旧包。
+
+  - [x] **三十六轮：release 出包 3.42.46 (253)**：R8 混淆 + shrinkResources，复用 debug 签名；模拟器装机核对 versionCode=253/versionName=3.42.46，无 FATAL/VerifyError；交付目录与工程 dist 各留最近 5 个 APK。
