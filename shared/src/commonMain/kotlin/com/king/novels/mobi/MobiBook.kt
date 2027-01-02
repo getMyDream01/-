@@ -1,6 +1,7 @@
 package com.king.novels.mobi
 
 import com.king.novels.mobi.decompress.Decompressor
+import com.king.novels.mobi.decompress.HuffcdicDecompressor
 import com.king.novels.mobi.decompress.Lz77Decompressor
 import com.king.novels.mobi.decompress.PlainDecompressor
 import com.king.novels.mobi.entities.IndexData
@@ -39,16 +40,17 @@ abstract class MobiBook(
     private val exth = headers.exth
     private val trailingFlags = mobi.trailingFlags
 
-    val charset: Charset = when (val charset = mobi.encoding) {
+    // 对齐 Lumi MobiText.resolveCharset：声明编码外的旧中文 mobi 按 GB18030 兜底。
+    val charset: Charset = when (mobi.encoding) {
         65001 -> Charsets.UTF_8
         1252 -> Charset.forName("windows-1252")
-        else -> error("unknown charset $charset")
+        else -> Charset.forName("GB18030")
     }
 
     private val decompressor: Decompressor = when (val compression = palmdoc.compression) {
         1 -> PlainDecompressor()
         2 -> Lz77Decompressor(max(4096, palmdoc.recordSize))
-        17480 -> error("unsupported HUFF/CDIC compression 17480")
+        17480 -> HuffcdicDecompressor(this, mobi)
         else -> error("unknown compression $compression")
     }
 
@@ -69,17 +71,38 @@ abstract class MobiBook(
 
     var toc: List<TOC>? = null
 
+    @Volatile private var textCache: ByteArray? = null
+    private var offsetsBuilt = false
     private var textRecordOffsets = arrayListOf<Int>()
 
-    init {
-        buildTextRecordOffsets()
+    /**
+     * 对齐 Lumi MobiFile.decompressedText：一次性拼接全部正文记录的解压结果并缓存。
+     * KF6 切章/取章只解压这一遍，不再为算偏移表额外预跑一整遍全量解压。
+     */
+    fun decompressedText(): ByteArray {
+        textCache?.let { return it }
+        synchronized(this) {
+            textCache?.let { return it }
+            val output = java.io.ByteArrayOutputStream()
+            for (i in 0..<palmdoc.numTextRecords) {
+                output.write(getTextRecord(i))
+            }
+            val text = output.toByteArray()
+            textCache = text
+            return text
+        }
     }
 
-    private fun buildTextRecordOffsets() {
-        var offset = 0
-        for (i in 0..<palmdoc.numTextRecords) {
-            offset += getTextRecord(i).size
-            textRecordOffsets.add(offset)
+    private fun ensureOffsets() {
+        if (offsetsBuilt) return
+        synchronized(this) {
+            if (offsetsBuilt) return
+            var offset = 0
+            for (i in 0..<palmdoc.numTextRecords) {
+                offset += getTextRecord(i).size
+                textRecordOffsets.add(offset)
+            }
+            offsetsBuilt = true
         }
     }
 
@@ -97,6 +120,7 @@ abstract class MobiBook(
     }
 
     fun getTextRecordInputStream(): InputStream {
+        ensureOffsets()
         return object : InputStream() {
 
             private var index = -1
@@ -122,6 +146,18 @@ abstract class MobiBook(
                 pos++
 
                 return b
+            }
+
+            override fun read(b: ByteArray, off: Int, len: Int): Int {
+                if (index >= palmdoc.numTextRecords) return -1
+                if (bis.available() == 0) {
+                    if (++index >= palmdoc.numTextRecords) return -1
+                    bis = getTextRecord(index).inputStream()
+                }
+                val n = bis.read(b, off, len)
+                available -= n
+                pos += n
+                return n
             }
 
             override fun skip(n: Long): Long {
@@ -187,6 +223,15 @@ abstract class MobiBook(
         return pdbFile.getRecordData(resourceStart + index)
     }
 
+    /** 按资源序号取字节；序号越界或记录损坏时返回 null，不让单张坏图拖垮整章解析。 */
+    protected fun resourceBytes(index: Int): ByteArray? = runCatching {
+        if (index < 0) return null
+        pdbFile.getRecordData(resourceStart + index).array()
+    }.getOrNull()
+
+    /** 按 recindex / resource URI 取内嵌资源（图片）字节；取不到返回 null。 */
+    abstract fun getResourceByHref(href: String): ByteArray?
+
     fun getNCX(): List<NCX>? {
         val indxIndex = mobi.indx
         if (indxIndex == -1) {
@@ -216,9 +261,9 @@ abstract class MobiBook(
             array.add(it)
         }
 
-        fun getChildren(item: NCX): NCX {
-            if (item.firstChild == null) return item
-            item.children = parentItemMap[item.index]?.map(::getChildren)
+        fun getChildren(item: NCX, depth: Int = 0): NCX {
+            if (depth > 64 || item.firstChild == null) return item
+            item.children = parentItemMap[item.index]?.map { getChildren(it, depth + 1) }
             return item
         }
 
@@ -229,15 +274,31 @@ abstract class MobiBook(
         val coverOffset = exth["coverOffset"] as? Int
         val thumbnailOffset = exth["thumbnailOffset"] as? Int
 
-        if (coverOffset != null && coverOffset != -1) {
-            return getResource(coverOffset).array()
-        }
-
-        if (thumbnailOffset != null && thumbnailOffset != -1) {
-            return getResource(thumbnailOffset).array()
+        listOfNotNull(coverOffset, thumbnailOffset).forEach { offset ->
+            if (offset != -1) {
+                val bytes = runCatching { getResource(offset).array() }.getOrNull()
+                if (bytes != null && isImageBytes(bytes)) return bytes
+            }
         }
 
         return null
+    }
+
+    /** 封面标签缺失/无效时的兜底：取资源区第一张可识别为图片的 record；没有则返回 null。 */
+    fun getFirstImageCover(): ByteArray? {
+        for (i in resourceStart until pdbFile.recordCount) {
+            val bytes = runCatching { pdbFile.getRecordData(i).array() }.getOrNull() ?: continue
+            if (isImageBytes(bytes)) return bytes
+        }
+        return null
+    }
+
+    private fun isImageBytes(b: ByteArray): Boolean {
+        if (b.size < 4) return false
+        return (b[0] == 0xFF.toByte() && b[1] == 0xD8.toByte() && b[2] == 0xFF.toByte()) ||
+            (b[0] == 0x89.toByte() && b[1] == 0x50.toByte() && b[2] == 0x4E.toByte() && b[3] == 0x47.toByte()) ||
+            (b[0] == 0x47.toByte() && b[1] == 0x49.toByte() && b[2] == 0x46.toByte()) ||
+            (b[0] == 0x42.toByte() && b[1] == 0x4D.toByte())
     }
 
     fun getIndexData(indxIndex: Int): IndexData {
@@ -329,15 +390,19 @@ abstract class MobiBook(
                 }
             } else {
                 var count = 0
-                while (count < ptagx.valueBytes!!) {
+                val byteLimit = (ptagx.valueBytes ?: 0).coerceAtMost(64)
+                while (count < byteLimit && pos < array.size) {
                     var v = 0
+                    var readAny = false
                     for (a in pos..<min(pos + 4, array.size)) {
                         val byte = array[a]
                         v = (v shl 7) or (byte and 0b111_1111)
                         pos++
                         count++
+                        readAny = true
                         if (byte and 0b1000_0000 != 0) break
                     }
+                    if (!readAny) break // 越界后区间为空，不前移会空转
                     values.add(v)
                 }
             }
@@ -384,7 +449,9 @@ abstract class MobiBook(
                     length++
                     if (byte and 0b1000_0000 != 0) break
                 }
+                if (length == 0 || pos + length > array.size) break
                 pos += length
+                if (value < 0 || pos + value > array.size) break
                 val result = record.readString(pos, value, charset)
                 pos += value
                 cncx[cncxRecordOffset + index] = result

@@ -37,3 +37,14 @@ Thumbs.db
 tools/dict/src/
 tools/dict/out/
 tools/dict/verify/
+# 探针脚本、样本书、截图与中间 HTML 不入库
+tools/dict/probe_*.py
+tools/dict/*.mobi
+tools/dict/*.azw3
+tools/dict/*.epub
+tools/dict/*.html
+tools/dict/*.png
+tools/dict/*.xml
+tools/dict/*.log
+tools/dict/imgs/
+patch_lib*.py

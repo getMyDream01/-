@@ -27,7 +27,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import kotlinx.datetime.Clock
+import kotlin.time.Clock
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.toLocalDateTime
 import kotlin.math.roundToInt
@@ -666,7 +666,18 @@ fun SettingSwitch(
                 Text(title, fontSize = 14.sp, color = ink)
                 Text(subtitle, fontSize = 10.sp, color = ink.copy(alpha = 0.45f))
             }
-            Switch(checked = checked, onCheckedChange = onChange, modifier = Modifier.scale(0.85f))
+            Switch(
+                checked = checked,
+                onCheckedChange = onChange,
+                modifier = Modifier.scale(0.85f),
+                colors = SwitchDefaults.colors(
+                    checkedThumbColor = Color.White,
+                    checkedTrackColor = emberOf(theme),
+                    uncheckedThumbColor = Color(0xFFD8D2C6),
+                    uncheckedTrackColor = ink.copy(alpha = 0.12f),
+                    uncheckedBorderColor = Color.Transparent
+                )
+            )
         }
     }
 }

@@ -1,6 +1,6 @@
 package com.king.novels
 
-import kotlinx.datetime.Clock
+import kotlin.time.Clock
 import kotlinx.datetime.DateTimeUnit
 import kotlinx.datetime.LocalDate
 import kotlinx.datetime.TimeZone
@@ -86,7 +86,7 @@ object Stats {
         val m = dayMap()
         var sum = 0L
         var d = t
-        while (d.monthNumber == t.monthNumber && d.year == t.year) {
+        while (d.month == t.month && d.year == t.year) {
             sum += m[d.toString()] ?: 0L
             d = try {
                 d.minus(1, DateTimeUnit.DAY)

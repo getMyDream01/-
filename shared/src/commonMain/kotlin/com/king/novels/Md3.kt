@@ -39,6 +39,15 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
@@ -160,14 +169,13 @@ fun MdDialogSurface(content: @Composable ColumnScope.() -> Unit) {
 @Composable
 fun MdDividerLine() { MdDivider() }
 
-/** 分组：可选小标题 + 一整张卡 */
+/** 分组：可选小标题 + 一组独立卡片行（行自带半透明白卡，组间 8dp 间距） */
 @Composable
 fun MdSection(
     title: String? = null,
     modifier: Modifier = Modifier,
     content: @Composable ColumnScope.() -> Unit
 ) {
-    val idx = remember { intArrayOf(0) }
     Column(modifier.fillMaxWidth().padding(top = 11.dp, bottom = 5.dp)) {
         if (title != null) {
             Text(
@@ -175,19 +183,8 @@ fun MdSection(
                 modifier = Modifier.padding(start = 4.dp, bottom = 6.dp)
             )
         }
-        Box(
-            Modifier.fillMaxWidth().clip(RoundedCornerShape(Skin.radiusSection)).background(Jin.card)
-                .then(
-                    if (Skin.flat) Modifier
-                    else Modifier.border(1.dp, Jin.hairline.copy(alpha = 0.55f), RoundedCornerShape(Skin.radiusSection))
-                )
-        ) {
-            CompositionLocalProvider(LocalMdRowIndex provides idx) {
-                Column(Modifier.fillMaxWidth()) {
-                    idx[0] = 0
-                    content()
-                }
-            }
+        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            content()
         }
     }
 }
@@ -198,37 +195,56 @@ fun MdItem(
     title: String,
     modifier: Modifier = Modifier,
     desc: String? = null,
+    descMaxLines: Int = Int.MAX_VALUE,
     value: String? = null,
+    badge: String? = null,
     icon: ImageVector? = null,
     chevron: Boolean = true,
     enabled: Boolean = true,
     trailing: (@Composable () -> Unit)? = null,
     onClick: (() -> Unit)? = null
 ) {
-    MdDivider()
-    // 标题和右侧控件一行，说明文字整行铺在标题下面：
-    // 原来说明挤在「减去控件宽度」的窄列里，字会被切成两行，还会和右边的数值、步进胶囊叠着看
     Column(
-        modifier.fillMaxWidth()
+        modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(Jin.card)
             .then(if (onClick != null) mdClickable(enabled, onClick) else Modifier)
-            .padding(horizontal = 16.dp, vertical = 12.dp)
+            .padding(horizontal = 13.dp, vertical = 12.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             if (icon != null) {
-                Icon(
-                    icon, contentDescription = null,
-                    tint = if (enabled) Jin.inkSoft else Jin.inkFaint.copy(alpha = 0.5f),
-                    modifier = Modifier.size(21.dp)
-                )
-                Spacer(Modifier.width(14.dp))
+                Box(
+                    Modifier.size(26.dp).clip(RoundedCornerShape(8.dp))
+                        .background(Jin.emberSoft),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        icon, contentDescription = null,
+                        tint = if (enabled) Jin.ember else Jin.inkFaint.copy(alpha = 0.5f),
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+                Spacer(Modifier.width(11.dp))
             }
             Text(
-                title, fontSize = 16.sp,
+                title, fontSize = 15.sp,
                 color = if (enabled) Jin.ink else Jin.inkFaint,
-                fontWeight = FontWeight.Normal,
+                fontWeight = FontWeight.Medium,
                 maxLines = 1, overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f)
             )
+            if (badge != null) {
+                val isRegex = badge == "正则"
+                Spacer(Modifier.width(8.dp))
+                Box(
+                    Modifier.clip(RoundedCornerShape(999.dp))
+                        .background(if (isRegex) Jin.emberSoft else Jin.inkSoft.copy(alpha = 0.08f))
+                        .padding(horizontal = 8.dp, vertical = 2.dp)
+                ) {
+                    Text(badge, fontSize = 10.sp, color = if (isRegex) Jin.ember else Jin.inkSoft)
+                }
+            }
             if (value != null) {
                 Text(
                     value, fontSize = 13.sp, color = if (enabled) Jin.ember else Jin.inkFaint,
@@ -248,6 +264,7 @@ fun MdItem(
         if (desc != null) {
             Text(
                 desc, fontSize = 12.sp, color = Jin.inkSoft.copy(alpha = 0.8f),
+                maxLines = descMaxLines, overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.padding(top = 3.dp)
             )
         }
@@ -264,23 +281,30 @@ fun MdSwitchItem(
     icon: ImageVector? = null,
     onToggle: (Boolean) -> Unit
 ) {
-    MdDivider()
-    // 同 MdItem：说明文字整行铺在标题下面，不再挤在开关左边那一窄条里
     Column(
-        Modifier.fillMaxWidth().then(mdClickable(enabled) { onToggle(!checked) })
-            .padding(horizontal = 16.dp, vertical = 10.dp)
+        Modifier.fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp)).background(Jin.card)
+            .then(mdClickable(enabled) { onToggle(!checked) })
+            .padding(horizontal = 13.dp, vertical = 12.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             if (icon != null) {
-                Icon(
-                    icon, contentDescription = null,
-                    tint = if (enabled) Jin.inkSoft else Jin.inkFaint.copy(alpha = 0.5f),
-                    modifier = Modifier.size(21.dp)
-                )
-                Spacer(Modifier.width(14.dp))
+                Box(
+                    Modifier.size(26.dp).clip(RoundedCornerShape(8.dp))
+                        .background(Jin.emberSoft),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        icon, contentDescription = null,
+                        tint = if (enabled) Jin.ember else Jin.inkFaint.copy(alpha = 0.5f),
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+                Spacer(Modifier.width(11.dp))
             }
             Text(
-                title, fontSize = 16.sp, color = if (enabled) Jin.ink else Jin.inkFaint,
+                title, fontSize = 15.sp, color = if (enabled) Jin.ink else Jin.inkFaint,
+                fontWeight = FontWeight.Medium,
                 maxLines = 1, overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f)
             )
@@ -342,17 +366,34 @@ fun MdSliderItem(
     unit: String = "",
     desc: String? = null,
     step: Float = 1f,
+    icon: ImageVector? = null,
     onChange: (Float) -> Unit
 ) {
     var open by remember { mutableStateOf(false) }
-    MdDivider()
-    Column(Modifier.fillMaxWidth()) {
+    Column(
+        Modifier.fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp)).background(Jin.card)
+    ) {
         Row(
-            Modifier.fillMaxWidth().then(mdClickable { open = !open }).padding(horizontal = 16.dp, vertical = 9.dp),
+            Modifier.fillMaxWidth().then(mdClickable { open = !open }).padding(horizontal = 13.dp, vertical = 9.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            if (icon != null) {
+                Box(
+                    Modifier.size(26.dp).clip(RoundedCornerShape(8.dp))
+                        .background(Jin.emberSoft),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        icon, contentDescription = null,
+                        tint = Jin.ember,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+                Spacer(Modifier.width(11.dp))
+            }
             Text(
-                title, fontSize = 16.sp, color = Jin.ink,
+                title, fontSize = 15.sp, color = Jin.ink, fontWeight = FontWeight.Medium,
                 maxLines = 1, overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f)
             )
@@ -369,11 +410,11 @@ fun MdSliderItem(
         if (desc != null) {
             Text(
                 desc, fontSize = 12.sp, color = Jin.inkSoft.copy(alpha = 0.8f),
-                modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 1.dp)
+                modifier = Modifier.padding(start = 13.dp, end = 13.dp, top = 1.dp)
             )
         }
         AnimatedVisibility(visible = open, enter = expandVertically(), exit = shrinkVertically()) {
-            Box(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 8.dp)) {
+            Box(Modifier.fillMaxWidth().padding(start = 13.dp, end = 13.dp, bottom = 8.dp)) {
                 Slider(
                     value = value.coerceIn(range.start, range.endInclusive),
                     onValueChange = onChange,
@@ -402,11 +443,14 @@ fun MdStepperItem(
     onMinus: (() -> Unit)? = null,
     onPlus: (() -> Unit)? = null
 ) {
-    MdDivider()
-    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 9.dp)) {
+    Column(
+        Modifier.fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp)).background(Jin.card)
+            .padding(horizontal = 13.dp, vertical = 12.dp)
+    ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
-                title, fontSize = 16.sp, color = Jin.ink,
+                title, fontSize = 15.sp, color = Jin.ink, fontWeight = FontWeight.Medium,
                 maxLines = 1, overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f)
             )
@@ -580,14 +624,17 @@ internal fun MdSearchField(
 @Composable
 private fun TopBarGlass(
     modifier: Modifier = Modifier,
+    backdrop: PageBackdrop? = null,
     actions: @Composable () -> Unit
 ) {
     val barAlpha = (Prefs.get("menuAlpha", "100").toIntOrNull() ?: 100).coerceIn(45, 100) / 100f
     val bandColor = Jin.paper
     val barH = 48.dp
     val tailH = 40.dp
-    // 工具条高 / 渐变带高：工具条段保持实心，尾带才开始衰减（对齐 Lumi solidFraction）
-    val solidFraction = 0.55f
+    // 工具条段（上 48dp）铺不透明纸色实底，压住钻到顶栏后的滚动内容；
+    // 尾带（下 40dp）才按 menuAlpha 渐隐到透明，做玻璃过渡（对齐 Lumi Scrim solidFraction）。
+    val solidStop = barH.value / (barH.value + tailH.value)
+
     Box(modifier) {
         Box(
             Modifier.fillMaxWidth()
@@ -595,8 +642,8 @@ private fun TopBarGlass(
                 .height(barH + tailH)
                 .background(
                     Brush.verticalGradient(
-                        0f to bandColor.copy(alpha = barAlpha),
-                        solidFraction to bandColor.copy(alpha = barAlpha),
+                        0f to bandColor,
+                        solidStop to bandColor.copy(alpha = barAlpha),
                         1f to bandColor.copy(alpha = 0f)
                     )
                 )
@@ -608,26 +655,40 @@ private fun TopBarGlass(
     }
 }
 
-/** 顶栏：返回 + 标题 + 右侧动作（全站二级页统一规格：40dp 触控区、24dp 图标、20sp Medium 标题） */
+/** 二级页统一顶栏。
+ *  collapse=false（默认）：常驻 17sp 标题 + 副标题（听书/锁/详情/目录等短页面）；
+ *  collapse=true：标题收进内容流 hero（见 MdSubHero），浮层只留 tonal 返回钮 + 随滚动淡入的 11sp 小标题。 */
 @Composable
-fun MdTopBar(
+internal fun MdTopBar(
     title: String,
     onBack: (() -> Unit)? = null,
     subtitle: String? = null,
-    actions: (@Composable () -> Unit)? = null
+    backdrop: PageBackdrop? = null,
+    actions: (@Composable () -> Unit)? = null,
+    collapse: Boolean = false,
+    scrollPx: Float = 0f
 ) {
-    TopBarGlass(Modifier.fillMaxWidth().padding(start = 4.dp, end = 4.dp, top = 2.dp)) {
+    val unit = with(LocalDensity.current) { 64.dp.toPx() }
+    val c = if (collapse) (scrollPx / unit).coerceIn(0f, 1f) else 1f
+    TopBarGlass(Modifier.fillMaxWidth().padding(start = 4.dp, end = 4.dp), backdrop) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             if (onBack != null) {
-                MdTopBarIcon(
+                MdTonalIconButton(
                     icon = Icons.Default.ArrowBack,
                     label = "返回",
                     onClick = onBack
                 )
-                Spacer(Modifier.width(4.dp))
+                Spacer(Modifier.width(12.dp))
             }
-            Column(Modifier.weight(1f)) {
-                Text(title, fontSize = 20.sp, fontWeight = FontWeight.Medium, color = Jin.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Column(
+                Modifier.weight(1f).graphicsLayer { alpha = c }
+            ) {
+                Text(
+                    title,
+                    fontSize = if (collapse) 11.sp else 17.sp,
+                    fontWeight = if (collapse) FontWeight(700) else FontWeight.SemiBold,
+                    color = Jin.ink, maxLines = 1, overflow = TextOverflow.Ellipsis
+                )
                 if (subtitle != null) Text(subtitle, fontSize = 11.sp, color = Jin.inkSoft, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             actions?.invoke()
@@ -635,20 +696,69 @@ fun MdTopBar(
     }
 }
 
-/** 顶栏动作钮：40dp 透明圆片 + 细描边，图标 24dp（对齐参考顶栏 containerColor = Color.Transparent，
- *  不再垫不透明 card 白片，免得浅色纸面上糊出两枚白圆） */
+/** 二级页内容流顶部 hero：40sp/800 大标题 + 副标题，随滚动上移缩小淡出（配合 MdTopBar collapse=true） */
+@Composable
+internal fun MdSubHero(
+    title: String,
+    subtitle: String?,
+    scrollPx: Float
+) {
+    val density = LocalDensity.current
+    val unit = with(density) { 64.dp.toPx() }
+    val c = (scrollPx / unit).coerceIn(0f, 1f)
+    Column(
+        Modifier.fillMaxWidth()
+            .graphicsLayer {
+                alpha = 1 - c
+                translationY = -with(density) { 14.dp.toPx() } * c
+                val s = 1 - 0.16f * c
+                scaleX = s; scaleY = s
+            }
+            .padding(top = 6.dp, bottom = 10.dp)
+    ) {
+        Text(
+            title, fontSize = 40.sp, fontWeight = FontWeight(800), color = Jin.ink,
+            letterSpacing = (-1).sp, lineHeight = 42.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
+        )
+        if (!subtitle.isNullOrBlank()) {
+            Text(
+                subtitle, fontSize = 12.sp, color = Jin.inkSoft,
+                modifier = Modifier.padding(top = 6.dp),
+                maxLines = 1, overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+/** 顶栏 tonal 圆钮：浅色容器底包 20dp 图标（对齐 Legado TopBarButtonStyle.Tonal） */
+@Composable
+fun MdTonalIconButton(
+    icon: ImageVector,
+    label: String,
+    onClick: () -> Unit,
+    active: Boolean = false
+) {
+    Box(
+        Modifier.size(36.dp).clip(CircleShape)
+            .background(if (active) Jin.emberSoft else Jin.card)
+            .then(mdClickable { onClick() }),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            icon, contentDescription = label,
+            tint = if (active) Jin.ember else Jin.inkSoft,
+            modifier = Modifier.size(20.dp)
+        )
+    }
+}
+
+/** 顶栏动作钮：沿用 tonal 容器底（旧调用保留） */
 @Composable
 fun MdTopBarIcon(
     icon: ImageVector,
     label: String,
     onClick: () -> Unit
-) {
-    Box(
-        Modifier.size(40.dp).clip(CircleShape)
-            .then(mdClickable { onClick() }),
-        contentAlignment = Alignment.Center
-    ) { Icon(icon, contentDescription = label, tint = Jin.inkSoft, modifier = Modifier.size(24.dp)) }
-}
+) = MdTonalIconButton(icon, label, onClick)
 
 /** 圆图标钮（顶栏动作，旧调用保留） */
 @Composable
@@ -1135,7 +1245,7 @@ fun MdNavBar(
                         }
                         if (showLabel) {
                             Text(
-                                label, fontSize = 11.sp, lineHeight = 12.sp, maxLines = 1,
+                                label, fontSize = 12.sp, lineHeight = 13.sp, maxLines = 1,
                                 color = if (selected) Jin.ink else Jin.inkSoft,
                                 fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
                                 modifier = Modifier.padding(top = 2.dp)
@@ -1565,7 +1675,7 @@ fun MdStyleCard(
     }
 }
 
-/** 弹窗：标题 + 内容 + 右下按钮（参考 CustomTipDialog 的 Material 形态） */
+/** 弹窗：标题 + 内容 + 右下按钮（M3 Surface 卡面） */
 @Composable
 fun MdDialog(
     title: String?,
@@ -1578,62 +1688,82 @@ fun MdDialog(
         onDismissRequest = { if (dismissible) onDismiss() },
         properties = DialogProperties(usePlatformDefaultWidth = true)
     ) {
-        Column(
-            Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(Jin.card)
-                .padding(horizontal = 22.dp, vertical = 18.dp)
+        Surface(
+            color = Jin.card,
+            shape = RoundedCornerShape(24.dp),
+            border = BorderStroke(1.dp, Jin.hairline.copy(alpha = 0.55f))
         ) {
-            if (title != null) {
-                Text(title, fontSize = 19.sp, fontWeight = FontWeight.Medium, color = Jin.ink,
-                    modifier = Modifier.padding(bottom = 10.dp))
-            }
-            content()
-            Spacer(Modifier.height(14.dp))
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End,
-                verticalAlignment = Alignment.CenterVertically) {
-                buttons()
+            Column(
+                Modifier.padding(horizontal = 22.dp, vertical = 18.dp)
+            ) {
+                if (title != null) {
+                    Text(title, fontSize = 19.sp, fontWeight = FontWeight.Medium, color = Jin.ink,
+                        modifier = Modifier.padding(bottom = 10.dp))
+                }
+                content()
+                Spacer(Modifier.height(14.dp))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically) {
+                    buttons()
+                }
             }
         }
     }
 }
 
-/** 文字按钮 / 实心按钮（Material tonal & filled） */
+/** 文字按钮（M3 TextButton） */
 @Composable
 fun androidx.compose.foundation.layout.RowScope.MdTextButton(text: String, onClick: () -> Unit) {
-    Box(
-        Modifier.clip(RoundedCornerShape(999.dp)).then(mdClickable { onClick() })
-            .padding(horizontal = 16.dp, vertical = 11.dp),
-        contentAlignment = Alignment.Center
-    ) { Text(text, fontSize = 14.sp, color = Jin.ember, fontWeight = FontWeight.Medium) }
+    TextButton(
+        onClick = onClick,
+        shape = RoundedCornerShape(999.dp),
+        colors = ButtonDefaults.textButtonColors(contentColor = Jin.ember)
+    ) {
+        Text(text, fontSize = 14.sp, color = Jin.ember, fontWeight = FontWeight.Medium)
+    }
 }
 
+/** 实心按钮（M3 Button） */
 @Composable
 fun androidx.compose.foundation.layout.RowScope.MdFilledButton(text: String, onClick: () -> Unit) {
-    Box(
-        Modifier.clip(RoundedCornerShape(999.dp)).background(Jin.ember).then(mdClickable { onClick() })
-            .padding(horizontal = 20.dp, vertical = 11.dp),
-        contentAlignment = Alignment.Center
-    ) { Text(text, fontSize = 14.sp, color = Jin.white, fontWeight = FontWeight.Medium) }
+    Button(
+        onClick = onClick,
+        shape = RoundedCornerShape(999.dp),
+        colors = ButtonDefaults.buttonColors(containerColor = Jin.ember, contentColor = Jin.white),
+    ) {
+        Text(text, fontSize = 14.sp, color = Jin.white, fontWeight = FontWeight.Medium)
+    }
 }
 
-/** 小号 tonal 按钮（参考 SmallTonalButton） */
+/** 小号 tonal 按钮（M3 FilledTonalButton） */
 @Composable
-fun MdTonalButton(text: String, modifier: Modifier = Modifier, onClick: () -> Unit) {    Box(
-        modifier.clip(RoundedCornerShape(999.dp)).background(Jin.ember.copy(alpha = 0.12f))
-            .then(mdClickable { onClick() })
-            .padding(horizontal = 16.dp, vertical = 9.dp),
-        contentAlignment = Alignment.Center
-    ) { Text(text, fontSize = 13.sp, color = Jin.ember, fontWeight = FontWeight.Medium) }
+fun MdTonalButton(text: String, modifier: Modifier = Modifier, enabled: Boolean = true, onClick: () -> Unit) {
+    FilledTonalButton(
+        onClick = onClick,
+        modifier = modifier,
+        enabled = enabled,
+        shape = RoundedCornerShape(999.dp),
+        colors = ButtonDefaults.filledTonalButtonColors(
+            containerColor = if (enabled) Jin.ember.copy(alpha = 0.12f) else Jin.hairline.copy(alpha = 0.5f),
+            contentColor = if (enabled) Jin.ember else Jin.inkSoft.copy(alpha = 0.5f)
+        ),
+    ) {
+        Text(text, fontSize = 13.sp, color = if (enabled) Jin.ember else Jin.inkSoft.copy(alpha = 0.5f), fontWeight = FontWeight.Medium)
+    }
 }
 
-/** 小号 outlined 按钮 */
+/** 小号 outlined 按钮（M3 OutlinedButton） */
 @Composable
-fun MdOutlinedButton(text: String, modifier: Modifier = Modifier, onClick: () -> Unit) {    Box(
-        modifier.clip(RoundedCornerShape(999.dp))
-            .border(1.dp, Jin.ink.copy(alpha = 0.22f), RoundedCornerShape(999.dp))
-            .then(mdClickable { onClick() })
-            .padding(horizontal = 16.dp, vertical = 9.dp),
-        contentAlignment = Alignment.Center
-    ) { Text(text, fontSize = 13.sp, color = Jin.ink) }
+fun MdOutlinedButton(text: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    OutlinedButton(
+        onClick = onClick,
+        modifier = modifier,
+        shape = RoundedCornerShape(999.dp),
+        colors = ButtonDefaults.outlinedButtonColors(contentColor = Jin.ink),
+        border = BorderStroke(1.dp, Jin.ink.copy(alpha = 0.22f)),
+    ) {
+        Text(text, fontSize = 13.sp, color = Jin.ink)
+    }
 }
 
 /** 空态 */
@@ -1673,29 +1803,37 @@ fun MdCardHeader(title: String, desc: String? = null, trailing: (@Composable () 
     }
 }
 
-/** 无边框裸卡（放自定义内容：预览、色卡排） */
+/** 无边框裸卡（M3 Card，放自定义内容：预览、色卡排） */
 @Composable
 fun MdCard(noPad: Boolean = false, content: @Composable ColumnScope.() -> Unit) {
-    Column(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(Skin.radiusSection)).background(Jin.card)
-            .then(
-                if (Skin.flat) Modifier
-                else Modifier.border(1.dp, Jin.hairline.copy(alpha = 0.55f), RoundedCornerShape(Skin.radiusSection))
-            )
-            .padding(if (noPad) 0.dp else 14.dp)
-    ) { content() }
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(Skin.radiusSection),
+        colors = CardDefaults.cardColors(containerColor = Jin.card, contentColor = Jin.ink),
+        border = if (Skin.flat) null else BorderStroke(1.dp, Jin.hairline.copy(alpha = 0.55f)),
+        elevation = CardDefaults.cardElevation(defaultElevation = if (Skin.flat) 0.dp else 1.dp)
+    ) {
+        Column(Modifier.padding(if (noPad) 0.dp else 16.dp)) { content() }
+    }
 }
 
-/** 实心主按钮（弹窗确认这类） */
+/** 实心主按钮（M3 Button，弹窗确认这类） */
 @Composable
 fun MdPrimaryButton(text: String, modifier: Modifier = Modifier, enabled: Boolean = true, onClick: () -> Unit) {
-    Box(
-        modifier.clip(RoundedCornerShape(999.dp))
-            .background(if (enabled) Jin.ember else Jin.ember.copy(alpha = 0.35f))
-            .then(if (enabled) mdClickable { onClick() } else Modifier)
-            .padding(horizontal = 20.dp, vertical = 11.dp),
-        contentAlignment = Alignment.Center
-    ) { Text(text, fontSize = 14.sp, color = Jin.white, fontWeight = FontWeight.Medium) }
+    Button(
+        onClick = onClick,
+        modifier = modifier,
+        enabled = enabled,
+        shape = RoundedCornerShape(999.dp),
+        colors = ButtonDefaults.buttonColors(
+            containerColor = Jin.ember,
+            contentColor = Jin.white,
+            disabledContainerColor = Jin.ember.copy(alpha = 0.35f),
+            disabledContentColor = Jin.white
+        ),
+    ) {
+        Text(text, fontSize = 14.sp, color = Jin.white, fontWeight = FontWeight.Medium)
+    }
 }
 
 /** 可左右滑的筛选芯片行（参考 M3 FilterChip 排） */
@@ -1714,23 +1852,18 @@ fun MdChipRow(
     ) {
         labels.forEachIndexed { i, label ->
             val on = i == selected
-            Box(
-                Modifier.clip(RoundedCornerShape(8.dp))
-                    .background(if (on) Jin.ember.copy(alpha = 0.14f) else Color.Transparent)
-                    .border(
-                        1.dp,
-                        if (on) Color.Transparent else Jin.hairline.copy(alpha = 0.75f),
-                        RoundedCornerShape(8.dp)
+            FilterChip(
+                selected = on,
+                onClick = { onSelect(i) },
+                shape = RoundedCornerShape(8.dp),
+                label = {
+                    Text(
+                        label, fontSize = 13.sp,
+                        color = if (on) Jin.ember else Jin.inkSoft,
+                        fontWeight = if (on) FontWeight.Medium else FontWeight.Normal
                     )
-                    .then(mdClickable { onSelect(i) })
-                    .padding(horizontal = 14.dp, vertical = 7.dp)
-            ) {
-                Text(
-                    label, fontSize = 13.sp,
-                    color = if (on) Jin.ember else Jin.inkSoft,
-                    fontWeight = if (on) FontWeight.Medium else FontWeight.Normal
-                )
-            }
+                }
+            )
         }
     }
 }
@@ -1743,24 +1876,41 @@ fun MdChipRow(
    · MdSmallPlainButton = SmallPlainButton：透明底、文字 + 前置小图标，右对齐排在行下
    ──────────────────────────────────────────────────────────────── */
 
-/** 折叠大标题顶栏（无动作按钮）：字号/留白与书架、音乐两页的标题是同一套 */
+/** 折叠大标题顶栏：首屏 40sp/800 大标题，随滚动原位收缩、淡出上移；右侧可挂动作钮 */
 @Composable
-fun MdFlexTopBar(title: String, scrollPx: Float) {
+fun MdFlexTopBar(
+    title: String,
+    scrollPx: Float,
+    actions: (@Composable RowScope.() -> Unit)? = null
+) {
     val unit = with(LocalDensity.current) { 64.dp.toPx() }
-    val collapse = (scrollPx / unit).coerceIn(0f, 1f)
-    Box(
-        Modifier.fillMaxWidth().background(Jin.paper).height(44.dp),
-        contentAlignment = Alignment.BottomStart
+    val c = (scrollPx / unit).coerceIn(0f, 1f)
+    val big = 40f
+    val mini = 11f
+    val density = LocalDensity.current
+    Row(
+        Modifier.fillMaxWidth()
+            .padding(start = if (isDesktop) 28.dp else 4.dp, top = 14.dp, bottom = 6.dp),
+        verticalAlignment = Alignment.CenterVertically
     ) {
         Text(
             title,
-            fontSize = (27f - 3f * collapse).sp,
+            fontSize = (big + (mini - big) * c).sp,
             color = Jin.ink,
-            fontWeight = FontWeight.Normal,
-            // 这个标题栏外面还套着页面级 16dp 横向留白，所以自己只补 4dp，合起来 20dp 与书架/音乐对齐
-            modifier = Modifier.padding(start = if (isDesktop) 28.dp else 4.dp,
-                bottom = 4.dp * (1f - collapse))
+            fontWeight = FontWeight(800),
+            letterSpacing = (-1).sp,
+            maxLines = 1, overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f).graphicsLayer {
+                alpha = 1 - c
+                translationY = -with(density) { 14.dp.toPx() } * c
+                val s = 1 - 0.16f * c
+                scaleX = s; scaleY = s
+            }
         )
+        if (actions != null) {
+            Spacer(Modifier.width(8.dp))
+            actions()
+        }
     }
 }
 

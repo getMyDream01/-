@@ -19,5 +19,6 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "NovelDesk"
-include(":composeApp")
+include(":shared")
+include(":androidApp")
 include(":server")

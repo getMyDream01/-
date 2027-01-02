@@ -66,6 +66,8 @@ expect object MusicEngine {
     fun pick(onDone: (List<Track>) -> Unit)
     /** 放这首；返回 false 表示这个格式系统解不了 */
     fun play(uri: String, onEnd: () -> Unit): Boolean
+    /** 只装载并定位到 startMs，不开始播放；冷启动恢复上次曲目/进度时用，成功 true */
+    fun prepare(uri: String, startMs: Long): Boolean
     fun resume(): Boolean
     fun pause()
     fun stop()
@@ -133,7 +135,7 @@ expect fun ensureGroupFolder(location: String, groupName: String): String?
 /** 本地化书名比较：中文按本地拼音/笔画序排序，跨平台兜底大小写无关 */
 expect fun localizedCompare(a: String, b: String): Int
 
-/** 别的应用「打开方式 → 烬读天下」递进来的文件；取走一次就清空，没有返回 null */
+/** 别的应用「打开方式 → 悦听」递进来的文件；取走一次就清空，没有返回 null */
 expect fun takeIncomingOpen(): ImportedFile?
 
 /**
@@ -164,9 +166,25 @@ expect fun unzipBytes(bytes: ByteArray): Map<String, ByteArray>?
 /** 解开 epub 里的正文文本条目（xhtml/html/htm/svg/ncx/opf/xml），图片/字体/媒体/CSS 一律不读进内存，避免大包 OOM */
 expect fun unzipEpubText(bytes: ByteArray): Map<String, ByteArray>?
 
+/** 按需从 zip 里按条目名取单个条目字节（图片等）；不全量解压，找不到返回 null */
+expect fun unzipEntry(bytes: ByteArray, name: String): ByteArray?
+
 /** 二进制文件存取（封面用） */
 expect fun fsWriteBytes(rel: String, bytes: ByteArray): Boolean
 expect fun fsReadBytes(rel: String): ByteArray?
+
+/** 私有目录相对路径转绝对路径（指纹缓存定位用）；取不到返回 null */
+expect fun fsAbsolutePath(rel: String): String?
+
+/**
+ * 流式下载一个公网文件到私有目录 destRel：边下边写、不整包进内存。
+ * 进度回调 bytes/total（拿不到 Content-Length 时 total 为 0）；成功返回字节数，失败返回 null。
+ * 词典离线词包用。
+ */
+expect suspend fun downloadUrlToFile(url: String, destRel: String, onProgress: (bytes: Long, total: Long) -> Unit): Long?
+
+/** mobi/azw3 按需读取：打开私有目录文件为随机访问句柄，按 record 偏移 seek 读，不把整文件读进内存 */
+expect fun mobiOpenRandomAccess(rel: String): java.io.RandomAccessFile?
 
 /** 应用私有目录里的文本文件读写（相对路径，如 "books/b1.json"） */
 expect fun fsWrite(rel: String, text: String): Boolean

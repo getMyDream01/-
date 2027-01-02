@@ -6,26 +6,44 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.toPixelMap
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.withContext
+import kotlin.coroutines.cancellation.CancellationException
 
 /**
  * 封面缓存：按书 id 存位图，外带一个从封面算出来的「书脊色」。
  * 用的是 Compose 的状态表，拉到封面后书脊、宫格、列表会自己重画。
  */
 object Covers {
+    /** 常驻封面位图上限：书架一屏约 8 张，超了按 LRU 丢最旧，避免整库封面位图常驻堆里 */
+    private const val MAX_CACHE = 12
     val map: SnapshotStateMap<String, ImageBitmap> = mutableStateMapOf()
     val tint: SnapshotStateMap<String, Color> = mutableStateMapOf()
     private val busy = HashSet<String>()
+    private val order = LinkedHashMap<String, Unit>()
 
     fun bitmap(id: String): ImageBitmap? = map[id]
 
     fun spineColor(id: String): Color? = tint[id]
+
+    private fun cache(id: String, bmp: ImageBitmap) {
+        map[id] = bmp
+        order.remove(id)
+        order[id] = Unit
+        while (order.size > MAX_CACHE) {
+            val old = order.keys.first()
+            order.remove(old)
+            map.remove(old)
+            tint.remove(old)
+        }
+    }
 
     /** 「缓存清理」用：把解好的封面全放掉，回到书架再按需重新解码 */
     fun clearAll() {
         map.clear()
         tint.clear()
         busy.clear()
+        order.clear()
         AppLog.i("cache", "清空封面缓存")
     }
 
@@ -42,7 +60,7 @@ object Covers {
             if (cached != null) {
                 val bmp = withContext(Dispatchers.Default) { decodeImageBytes(cached, 512) }
                 if (bmp != null) {
-                    map[id] = bmp
+                    cache(id, bmp)
                     withContext(Dispatchers.Default) { averageColor(bmp) }?.let { tint[id] = it }
                     AppLog.i("cover", "封面读缓存 $id")
                     return
@@ -52,8 +70,8 @@ object Covers {
             if (Library.coverDefaultAll() && def.isNotBlank()) {
                 // 全部用默认封面：不管书自己有没有封面，都解这一张
                 val bytes = withContext(Dispatchers.IO) { fsReadBytes(def) } ?: return
-                val bmp = withContext(Dispatchers.Default) { decodeImageBytes(bytes, maxSide = 1080) } ?: return
-                map[id] = bmp
+                val bmp = withContext(Dispatchers.Default) { decodeImageBytes(bytes, maxSide = 512) } ?: return
+                cache(id, bmp)
                 val c = withContext(Dispatchers.Default) { averageColor(bmp) }
                 if (c != null) tint[id] = c
                 cacheThumb(bytes, thumbRel)
@@ -68,8 +86,8 @@ object Covers {
                 val key = Library.serverName(id) ?: id.removePrefix("srv:")
                 Api.cover(key)
             } ?: return
-            val bmp = withContext(Dispatchers.Default) { decodeImageBytes(bytes, maxSide = 1080) } ?: return
-            map[id] = bmp
+            val bmp = withContext(Dispatchers.Default) { decodeImageBytes(bytes, maxSide = 512) } ?: return
+            cache(id, bmp)
             // 取平均色要整张像素图读一遍，这一步挪到 Default 线程——
             // 原来是跟解码一起在组合线程（主线程）上跑，首页一次进七八本就会顿
             val c = withContext(Dispatchers.Default) { averageColor(bmp) }
@@ -130,21 +148,39 @@ object ScanCovers {
     val map: SnapshotStateMap<String, ImageBitmap> = mutableStateMapOf()
     private val busy = HashSet<String>()
 
+    /** 扫描封面并发上限：首屏多本同时整书 readBytes + 解压找封面会把堆/线程池打满、GC 抖动掉帧，限到 2 路 */
+    private val sem = Semaphore(2)
+
+    /** 解压目录解析代价大的重格式：扫描预览不提取封面，回落书名占位（对齐 Lumi：mobi/azw3 不解封面） */
+    private val heavyExt = setOf("mobi", "azw", "azw3", "prc", "pdb")
+
     /** 某本扫描条目的封面：已拉过直接返回；正在拉或失败过不重复抢 */
     suspend fun ensure(item: ScanItem) {
         val key = item.uri
         if (map.containsKey(key) || !busy.add(key)) return
+        val ext = item.name.substringAfterLast('.', "").lowercase()
+        if (ext in heavyExt) {
+            busy.remove(key)
+            return
+        }
+        var acquired = false
         try {
+            sem.acquire()
+            acquired = true
+            // 读字节走 IO；解压找封面 + 解码属 CPU，整体挪到 Default 后台，别压在主线程协程上
             val bytes = withContext(Dispatchers.IO) { readScanItem(item) } ?: return
-            val cover = BookParser.extractCover(item.name, bytes)
-            if (cover != null) {
-                val bmp = withContext(Dispatchers.Default) { decodeImageBytes(cover, 180) }
-                if (bmp != null) map[key] = bmp
+            val bmp = withContext(Dispatchers.Default) {
+                BookParser.extractCover(item.name, bytes)?.let { decodeImageBytes(it, 180) }
             }
+            if (bmp != null) map[key] = bmp
+        } catch (e: CancellationException) {
+            // 格子滑出组合取消是正常行为，不记成长 URI 噪音，保持取消传播
+            throw e
         } catch (e: Throwable) {
             AppLog.i("scan-cover", "封面失败 $key ${e.message ?: e::class.simpleName}")
         } finally {
             busy.remove(key)
+            if (acquired) sem.release()
         }
     }
 

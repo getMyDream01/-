@@ -858,36 +858,44 @@ fun MineDictBody() {
 
     confirmCat?.let { cat ->
         MdDialogSurface {
-            Text("下载词包", fontSize = 20.sp, fontWeight = FontWeight.Medium, color = Jin.ink)
-            Spacer(Modifier.height(10.dp))
-            Text(cat.name, fontSize = 15.sp, color = Jin.ink, fontWeight = FontWeight.Medium)
-            Text(cat.desc, fontSize = 13.sp, color = Jin.inkSoft)
-            if (cat.sizeBytes > 0) {
-                Text("大小：${formatBytes(cat.sizeBytes)}", fontSize = 12.sp, color = Jin.inkFaint)
-            }
-            if (cat.source.isNotBlank()) {
-                val srcMod = if (cat.sourceUrl.isNotBlank()) {
-                    Modifier.clickable { runCatching { uriHandler.openUri(cat.sourceUrl) } }
-                } else Modifier
-                Text(
-                    "来源：${cat.source}", fontSize = 12.sp, color = Jin.ember.copy(alpha = 0.8f),
-                    modifier = srcMod
-                )
-            }
-            val licMod = if (cat.licenseUrl.isNotBlank()) {
-                Modifier.clickable { runCatching { uriHandler.openUri(cat.licenseUrl) } }
-            } else Modifier
-            Text(
-                "许可：${cat.license}", fontSize = 12.sp, color = Jin.inkFaint,
-                modifier = licMod
-            )
-            Spacer(Modifier.height(16.dp))
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                MdTonalButton("取消") { confirmCat = null }
-                Spacer(Modifier.width(8.dp))
-                MdPrimaryButton("下载") {
-                    confirmCat = null
-                    scope.launch { DictDl.install(cat); tick++ }
+            Column(
+                Modifier.fillMaxWidth().padding(horizontal = 22.dp, vertical = 18.dp)
+            ) {
+                Text("下载词包", fontSize = 19.sp, fontWeight = FontWeight.Medium, color = Jin.ink)
+                Spacer(Modifier.height(14.dp))
+                Text(cat.name, fontSize = 16.sp, fontWeight = FontWeight.Medium, color = Jin.ink)
+                Spacer(Modifier.height(4.dp))
+                Text(cat.desc, fontSize = 13.sp, color = Jin.inkSoft)
+                Spacer(Modifier.height(12.dp))
+                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    if (cat.sizeBytes > 0) {
+                        Text("大小：${formatBytes(cat.sizeBytes)}", fontSize = 12.sp, color = Jin.inkFaint)
+                    }
+                    if (cat.source.isNotBlank()) {
+                        val srcMod = if (cat.sourceUrl.isNotBlank()) {
+                            Modifier.clickable { runCatching { uriHandler.openUri(cat.sourceUrl) } }
+                        } else Modifier
+                        Text(
+                            "来源：${cat.source}", fontSize = 12.sp, color = Jin.ember.copy(alpha = 0.85f),
+                            modifier = srcMod
+                        )
+                    }
+                    val licMod = if (cat.licenseUrl.isNotBlank()) {
+                        Modifier.clickable { runCatching { uriHandler.openUri(cat.licenseUrl) } }
+                    } else Modifier
+                    Text(
+                        "许可：${cat.license}", fontSize = 12.sp, color = Jin.inkFaint,
+                        modifier = licMod
+                    )
+                }
+                Spacer(Modifier.height(18.dp))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    MdTonalButton("取消") { confirmCat = null }
+                    Spacer(Modifier.width(8.dp))
+                    MdPrimaryButton("下载") {
+                        confirmCat = null
+                        scope.launch { DictDl.install(cat); tick++ }
+                    }
                 }
             }
         }

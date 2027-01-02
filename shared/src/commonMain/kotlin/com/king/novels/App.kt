@@ -3,16 +3,21 @@
 package com.king.novels
 import androidx.compose.animation.core.AnimationVector1D
 import androidx.compose.animation.core.CubicBezierEasing
-import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.FiniteAnimationSpec
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.foundation.layout.offset
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.animation.core.spring
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.AnimatedVisibilityScope
+import androidx.compose.animation.BoundsTransform
+import androidx.compose.animation.SharedTransitionLayout
+import androidx.compose.animation.SharedTransitionScope
+import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animate
@@ -21,6 +26,7 @@ import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -96,6 +102,13 @@ import androidx.compose.material.icons.outlined.Dock
 import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.outlined.ShowChart
 import androidx.compose.material.icons.outlined.KeyboardArrowUp
+import androidx.compose.material.icons.outlined.SwapHoriz
+import androidx.compose.material.icons.outlined.Dashboard
+import androidx.compose.material.icons.outlined.BlurOn
+import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material.icons.outlined.BlurCircular
+import androidx.compose.material.icons.outlined.Opacity
+import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -128,6 +141,7 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.graphics.Matrix
 import androidx.compose.ui.graphics.Path
@@ -158,8 +172,18 @@ import kotlinx.coroutines.coroutineScope
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.launch
-import kotlinx.datetime.Clock
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlin.coroutines.cancellation.CancellationException
+import kotlin.time.Clock
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.toLocalDateTime
 import kotlin.math.roundToInt
@@ -187,6 +211,31 @@ object Chrome {
 /** 书架自己这一层的壳状态：搜索框展开、或 ⋮ 菜单/二级面板开着时，底部 dock 让开 */
 object ShelfChrome {
     var hideDock by mutableStateOf(false)
+}
+
+/** 书架跨组合存活的轻量状态：离开书架（详情/阅读页）再返回时，恢复滚动位置，
+ *  避免列表重建后滚回顶部、共享封面飞回第一个格子造成穿模。 */
+object ShelfState {
+    var scroll by mutableStateOf(0)
+    var lastId by mutableStateOf("")
+}
+
+/** 批量导入：并发路数与单本解析超时（毫秒），超时放弃该本不堵后续 */
+private const val IMPORT_CONCURRENCY = 2
+private const val IMPORT_TIMEOUT_MS = 15_000L
+
+/**
+ * 硬限时兜底：同步解析放到独立 daemon 线程跑，外层超时即丢弃结果引用、不等线程收尾。
+ * 线程无法被强制中断，超时后它仍在后台跑到结束（daemon 不阻塞进程退出）；这里只保证主流程与 UI 不被一本坏书拖死。
+ */
+private suspend fun <T> runImportHardTimeout(timeoutMs: Long, block: () -> T): Result<T> {
+    val deferred = CompletableDeferred<Result<T>>()
+    val t = Thread { deferred.complete(runCatching(block)) }
+    t.isDaemon = true
+    t.name = "import-worker"
+    t.start()
+    val res = runCatching { withTimeoutOrNull(timeoutMs) { deferred.await() } }.getOrNull()
+    return res ?: Result.failure(IllegalStateException("解析超时"))
 }
 
 /**
@@ -272,6 +321,10 @@ fun AppRoot() {
     }
     var err by remember { mutableStateOf("") }
     var importing by remember { mutableStateOf(false) }
+    var importDone by remember { mutableStateOf(0) }
+    var importTotal by remember { mutableStateOf(0) }
+    // 当前正在导入的书名（标题胶囊里显示）；空串表示没在导
+    var importCurrent by remember { mutableStateOf("") }
     // 顶部轻提示：导入完成 / 失败后回书架弹一条，不再进整屏导入进度页
     var toast by remember { mutableStateOf("") }
     LaunchedEffect(toast) {
@@ -365,6 +418,12 @@ fun AppRoot() {
         }
     }
 
+    // 退出阅读/详情/目录回到书架时，按当前排序规则重排一次：最近读过等顺序才会跟上，
+    // 不必再手动点排序或刷新。
+    LaunchedEffect(overlay) {
+        if (overlay == null) applyBooks()
+    }
+
     /** 导入前先查重：撞上已有书就先弹窗问用户，选的是合并还是继续导入 */
     fun withDupCheck(names: List<String>, run: (Library.DupMode) -> Unit) {
         if (names.isEmpty()) {
@@ -383,16 +442,17 @@ fun AppRoot() {
         scope.launch {
             err = ""
             importing = true
-            // 全部在本机解析，不碰电脑上的服务；解析在后台线程，界面停在书架
-            val r = runCatching {
-                withContext(Dispatchers.Default) {
-                    Library.importBook(imp.fileName, imp.bytes, mode) { _, _ -> }.getOrThrow()
-                }
+            importCurrent = imp.fileName
+            // 全部在本机解析，不碰电脑上的服务；独立线程跑同步解析，硬限时兜底，超时放弃不堵后续
+            val r = runImportHardTimeout(IMPORT_TIMEOUT_MS) {
+                Library.importBook(imp.fileName, imp.bytes, mode) { _, _ -> }.getOrThrow()
             }
             importing = false
+            importCurrent = ""
             r.onSuccess { b ->
                 Library.refresh()
                 applyBooks()
+                ShelfState.lastId = b.id
                 novel = b.id
                 Prefs.put("lastNovel", b.id)
                 chapters = Library.chapters(b.id)
@@ -402,7 +462,7 @@ fun AppRoot() {
                 val ext = imp.fileName.substringAfterLast('.', "").lowercase()
                 toast = if (ext !in BookParser.EXTS)
                     "这种格式（$ext）暂时读不了，换成 epub / mobi / txt / docx 再试"
-                else "导入失败：${it.message ?: "读不出正文"}"
+                else "导入失败：${imp.fileName}（${it.message ?: "读不出正文"}）"
             }
         }
     }
@@ -411,6 +471,20 @@ fun AppRoot() {
         pickBookFile { imp ->
             if (imp == null) return@pickBookFile
             withDupCheck(dupNamesOf(listOf(imp.fileName))) { mode -> importOne(imp, mode) }
+        }
+    }
+
+    /** 外部打开且被判为规则文件：按目录/净化分别导入，不落书库 */
+    fun importIncomingRule(imp: ImportedFile, kind: Regu.RuleFileKind) {
+        scope.launch {
+            val text = withContext(Dispatchers.Default) { decodeBookText(imp.bytes) }
+            val r = when (kind) {
+                Regu.RuleFileKind.Toc -> Regu.importTocRules(text)
+                Regu.RuleFileKind.Replace -> Regu.importReplaceRules(text)
+                Regu.RuleFileKind.Book -> return@launch
+            }
+            AppLog.i("rule", "外部打开导入规则 ${imp.fileName} 新增 ${r.added} 更新 ${r.updated} 跳过 ${r.skipped}")
+            toast = "导入规则：新增 ${r.added} · 更新 ${r.updated} · 跳过 ${r.skipped}"
         }
     }
 
@@ -435,46 +509,93 @@ fun AppRoot() {
         }
     }
 
-    /** 把扫描页勾选的那几本一起导进来 */
+    /** 把扫描页勾选的那几本一起导进来：点导入立即关弹窗，后台继续跑，书架挂「导入中」胶囊 */
     fun importScanned(mode: Library.DupMode = Library.DupMode.MERGE) {
         val picked = scanItems.filter { it.uri in scanSel }
         if (picked.isEmpty() || scanBusy) return
         scanBusy = true
-        scanMsg = "准备导入 ${picked.size} 本…"
+        // 立即关掉扫描弹窗：协程挂在长期存活的 AppRoot scope，弹窗节点销毁不会取消它；
+        // 导入在后台 IO 线程继续，书架右侧显示进度胶囊。
+        scanOpen = false
+        scanSel = emptySet()
+        ScanCovers.clear()
+        importing = true
+        importTotal = picked.size
+        importDone = 0
         scope.launch {
             var ok = 0
             val failed = ArrayList<String>()
-            withContext(Dispatchers.Default) {
-                picked.forEachIndexed { i, item ->
-                    val bytes = readScanItem(item)
-                    if (bytes == null || bytes.isEmpty()) {
-                        failed.add(item.name)
-                    } else {
-                        val r = runCatching { Library.importBook(item.name, bytes, mode) { _, _ -> } }.getOrNull()
-                        val book = r?.getOrNull()
-                        if (r != null && r.isSuccess && book != null) {
-                            ok++
-                            // 授权目录里的子目录：按顶层目录名归到同名书架分组（书架侧映射；真实 SAF 目录待接）
-                            val relTop = item.rel.trim().substringBefore('/').trim()
-                            if (relTop.isNotBlank()) {
-                                val g = Library.ensureGroup(relTop)
-                                Library.setGroup(listOf(book.id), g.id)
+            try {
+                // 并发上限 IMPORT_CONCURRENCY：大书解压/占内存都重，两路并行提速但不打爆内存；
+                // 落库、刷新书目、计数用互斥锁串行，避免并行写串。
+                withContext(Dispatchers.IO) {
+                    val sem = Semaphore(IMPORT_CONCURRENCY)
+                    val lock = Mutex()
+                    coroutineScope {
+                        picked.map { item ->
+                            async {
+                                sem.acquire()
+                                try {
+                                    // 响应弹窗关闭/返回：协程一旦被取消立刻停下，不再往下读字节/解析
+                                    currentCoroutineContext().ensureActive()
+                                    val t0 = nowMillis()
+                                    importCurrent = item.name
+                                    AppLog.i("scan", "→ 开始 ${item.name}")
+                                    val relTop = item.rel.trim().substringBefore('/').trim()
+                                    val book = try {
+                                        val bytes = withContext(Dispatchers.IO) { readScanItem(item) }
+                                            ?: throw IllegalStateException("读不到文件")
+                                        // 硬限时：独立线程跑同步解析，超时丢弃结果继续下一本；信号量在 finally 释放
+                                        runImportHardTimeout(IMPORT_TIMEOUT_MS) {
+                                            Library.importBook(item.name, bytes, mode) { _, _ -> }.getOrThrow()
+                                        }.getOrNull() ?: throw IllegalStateException("导入失败/超时")
+                                    } catch (c: CancellationException) {
+                                        throw c // 取消要向上传播，不能被记成普通失败
+                                    } catch (t: Throwable) {
+                                        AppLog.i("scan", "${item.name} 失败: ${t.message ?: t::class.simpleName}")
+                                        null
+                                    }
+                                    lock.withLock {
+                                        if (book != null) {
+                                            ok++
+                                            // 授权目录里的子目录：按顶层目录名归到同名书架分组（书架侧映射；真实 SAF 目录待接）
+                                            if (relTop.isNotBlank()) {
+                                                val g = Library.ensureGroup(relTop)
+                                                Library.setGroup(listOf(book.id), g.id)
+                                            }
+                                            // 导入一本就进书架：立刻刷新书目，不等整批导完再一次性挂上
+                                            Library.refresh()
+                                            applyBooks()
+                                            // 成功一本就把它滚进可视区：标题旁定位到刚导入的新书
+                                            ShelfState.lastId = book.id
+                                        } else failed.add(item.name)
+                                        importDone++
+                                    }
+                                    AppLog.i("scan", "${item.name} 用时 ${nowMillis() - t0}ms")
+                                } finally {
+                                    sem.release()
+                                }
                             }
-                        } else failed.add(item.name)
+                        }.awaitAll()
                     }
-                    AppLog.i("scan", "(${i + 1}/${picked.size}) ${item.name} ${if (ok > 0) "" else ""}")
                 }
-            }
-            Library.refresh()
-            applyBooks()
-            scanBusy = false
-            scanSel = emptySet()
-            scanOpen = false
-            ScanCovers.clear()
-            AppLog.i("scan", "导入完成 $ok 本，失败 ${failed.size} 本")
-            toast = when {
-                ok > 0 -> "导入了 $ok 本书籍"
-                else -> "没读进来：" + failed.take(3).joinToString("、")
+                Library.refresh()
+                applyBooks()
+                AppLog.i("scan", "导入完成 $ok 本，失败 ${failed.size} 本")
+                toast = when {
+                    failed.isEmpty() && ok > 0 -> "导入了 $ok 本书籍"
+                    ok > 0 -> "导入 $ok 本，失败：" + failed.take(3).joinToString("、")
+                    else -> "没读进来：" + failed.take(3).joinToString("、")
+                }
+            } catch (c: CancellationException) {
+                throw c
+            } catch (t: Throwable) {
+                AppLog.i("scan", "导入流程异常：${t.message ?: t::class.simpleName}")
+                toast = "导入中断：${t.message ?: "读取或解析失败"}"
+            } finally {
+                scanBusy = false
+                importing = false
+                importCurrent = ""
             }
         }
     }
@@ -486,13 +607,18 @@ fun AppRoot() {
         loadNovels()
     }
 
-    // 外部「打开方式」送进来的书：冷启动和 App 已开着时都要能接住
+    // 外部「打开方式」送进来的文件：冷启动和 App 已开着时都要能接住；先分辨是书还是规则
     LaunchedEffect(IncomingQueue.version) {
         val inc = runCatching { takeIncomingOpen() }.getOrNull()
         if (inc != null) {
             AppLog.i("open", "接住外部打开 ${inc.fileName} ${inc.bytes.size / 1024}KB")
-            tab = Tab.Shelf
-            withDupCheck(dupNamesOf(listOf(inc.fileName))) { mode -> importOne(inc, mode) }
+            val kind = Regu.classifyRuleFile(inc.fileName, inc.bytes)
+            if (kind == Regu.RuleFileKind.Book) {
+                tab = Tab.Shelf
+                withDupCheck(dupNamesOf(listOf(inc.fileName))) { mode -> importOne(inc, mode) }
+            } else {
+                importIncomingRule(inc, kind)
+            }
         }
     }
 
@@ -503,6 +629,9 @@ fun AppRoot() {
 
     fun openReader(n: String, idx: Int) {
         Prefs.put("lastNovel", n); Prefs.put("lastIndex", idx.toString())
+        // 记录当前书：返回书架后据此把封面格滚进可视区（书架内点击已记 scroll，这里补 lastId，
+        // 覆盖阅读记录/书签/继续阅读等非书架入口）
+        ShelfState.lastId = n
         // 从详情页 / 宫格点进来的书不一定是「当前书」，目录先换成它的，
         // 否则阅读页拿到的还是上一本的分章，第一屏就是空的
         novel = n
@@ -535,21 +664,33 @@ fun AppRoot() {
         if (backHint) { delay(2000); backHint = false }
     }
 
+    // 深浅双套 M3 色板：槽位转发到 Jin/Skin，外观页改纸色、主题色、卡片透明度时整站跟着变；
+    // 官方 M3 组件（Button/Chip/Card/ListItem 等）读 MaterialTheme.colorScheme 即可取到一致配色。
+    val m3Scheme = if (Skin.dark) darkColorScheme(
+        primary = Jin.ember, onPrimary = Jin.white,
+        primaryContainer = Jin.emberSoft, onPrimaryContainer = Jin.ember,
+        background = Jin.paper, onBackground = Jin.ink,
+        surface = Jin.card, onSurface = Jin.ink,
+        surfaceVariant = Jin.paperDeep, onSurfaceVariant = Jin.inkSoft,
+        outline = Jin.hairline
+    ) else lightColorScheme(
+        primary = Jin.ember, onPrimary = Jin.white,
+        primaryContainer = Jin.emberSoft, onPrimaryContainer = Jin.ember,
+        background = Jin.paper, onBackground = Jin.ink,
+        surface = Jin.card, onSurface = Jin.ink,
+        surfaceVariant = Jin.paperDeep, onSurfaceVariant = Jin.inkSoft,
+        outline = Jin.hairline
+    )
     MaterialTheme(
-        colorScheme = lightColorScheme(
-            primary = Jin.ember, onPrimary = Jin.white,
-            background = Jin.paper, onBackground = Jin.ink,
-            surface = Jin.card, onSurface = Jin.ink,
-            surfaceVariant = Jin.paperDeep, onSurfaceVariant = Jin.inkSoft,
-            outline = Jin.hairline
-        )
+        colorScheme = m3Scheme
     ) {
         val body: @Composable () -> Unit = {
             AppBody(
                 tab = tab, overlay = overlay,
                 novels = novels, novel = novel, chapters = chapters,
                 settings = settings, connected = connected, loading = loading, err = err,
-                importing = importing,
+                importing = importing, importDone = importDone, importTotal = importTotal,
+                importCurrent = importCurrent,
                 onBooksChanged = {
                     // 改书名/封面/分组后，书架和阅读页拿到的书目一起更新
                     applyBooks()
@@ -720,11 +861,6 @@ fun AppRoot() {
             )
         }
 
-        // 全屏听书页：盖在最上层，退出它不打断朗读
-        if (ListenUi.open) {
-            ListenPage(onClose = { ListenUi.open = false })
-        }
-
         // 应用锁：冷启动先过这一关，底下照常组合但看不见也点不到
         if (Lock.locked) {
             LockScreen(onUnlock = { Lock.locked = false })
@@ -775,6 +911,16 @@ fun MobileShell(
     val pageBackdrop = remember(pageLayer) { PageBackdrop(pageLayer) }
 
     Box(Modifier.fillMaxSize().background(Jin.paper)) {
+        // 全站界面背景图：白天/夜间各一张，按当前深浅模式取；没传就保留纸色底
+        val uiBmp = remember(Skin.uiBg) { Skin.uiBg.let { if (it.isBlank()) null else loadImageAt(it) } }
+        // 阅读页 / 3D 书架桌面走自有背景，不铺全站界面图
+        if (!fullBleed && uiBmp != null) {
+            Image(
+                uiBmp, contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
         // 内容铺满整屏：顶栏/底栏都是浮在内容之上的独立槽位（照参考 AppScaffold 结构），
         // 不再在内容后面垫不透挡条，也不在外壳里铺整幅渐变遮罩。
         CompositionLocalProvider(LocalPageBackdrop provides pageBackdrop) {
@@ -918,9 +1064,9 @@ fun DesktopShell(
                 Box(
                     Modifier.size(24.dp).background(Jin.ember, RoundedCornerShape(5.dp)),
                     contentAlignment = Alignment.Center
-                ) { Text("烬", color = Jin.white, fontSize = 13.sp, fontFamily = FontFamily.Serif) }
+                ) { Text("悦", color = Jin.white, fontSize = 13.sp, fontFamily = FontFamily.Serif) }
                 Spacer(Modifier.width(10.dp))
-                Text("烬读天下", fontFamily = FontFamily.Serif, fontSize = 18.sp, fontWeight = FontWeight.SemiBold, color = Jin.ink)
+                Text("悦听", fontFamily = FontFamily.Serif, fontSize = 18.sp, fontWeight = FontWeight.SemiBold, color = Jin.ink)
             }
             // 导航
             Tab.entries.forEach { t ->
@@ -988,6 +1134,42 @@ fun DesktopShell(
     }
 }
 
+// ── 书架 ↔ 详情页封面共享元素转场 ──────────────────────────────────────────
+internal val LocalAppSharedScope = compositionLocalOf<SharedTransitionScope?> { null }
+internal val LocalAppAnimatedScope = compositionLocalOf<AnimatedVisibilityScope?> { null }
+
+@OptIn(ExperimentalSharedTransitionApi::class)
+@Composable
+internal fun Modifier.sharedBookCover(bookId: String): Modifier {
+    val shared = LocalAppSharedScope.current
+    val animated = LocalAppAnimatedScope.current
+    if (shared == null || animated == null) return this
+    return with(shared) {
+        this@sharedBookCover.sharedBounds(
+            sharedContentState = rememberSharedContentState("cover:$bookId"),
+            animatedVisibilityScope = animated,
+            resizeMode = SharedTransitionScope.ResizeMode.scaleToBounds(ContentScale.Fit, Alignment.Center),
+            boundsTransform = CoverBoundsTransform
+        )
+    }
+}
+
+/** 封面位形插值：500ms 缓出曲线，起步即动、收尾渐停，去掉弹簧惯性带来的起步一顿 */
+private object CoverBoundsTransform : BoundsTransform {
+    override fun createAnimationSpec(from: Rect, to: Rect): FiniteAnimationSpec<Rect> =
+        tween(durationMillis = 500, easing = FastOutSlowInEasing)
+}
+
+/** 开关统一配色：关闭态轨道给可见浅底，避免只剩一枚灰圆球（CMP 默认 unchecked 轨道偏透） */
+@Composable
+private fun appSwitchColors() = SwitchDefaults.colors(
+    checkedThumbColor = Jin.white,
+    checkedTrackColor = Jin.ember,
+    uncheckedThumbColor = Color(0xFFD8D2C6),
+    uncheckedTrackColor = Jin.ink.copy(alpha = 0.12f),
+    uncheckedBorderColor = Color.Transparent
+)
+
 // ───────────────────────────── 内容分发 ─────────────────────────────
 
 @Composable
@@ -1002,6 +1184,9 @@ fun AppBody(
     loading: Boolean,
     err: String,
     importing: Boolean = false,
+    importDone: Int = 0,
+    importTotal: Int = 0,
+    importCurrent: String = "",
     onTab: (Tab) -> Unit,
     onOpenNovel: (String) -> Unit,
     onOpenChapter: (String, Int) -> Unit,
@@ -1021,17 +1206,20 @@ fun AppBody(
     onBooksChanged: () -> Unit = {},
     onDetailVisible: (Boolean) -> Unit = {}
 ) {
+    SharedTransitionLayout {
+    CompositionLocalProvider(LocalAppSharedScope provides this) {
     AnimatedContent(
         targetState = overlay,
         transitionSpec = {
             if (targetState != null) {
                 (slideInHorizontally(tween(260)) { it / 5 } + fadeIn(tween(220))) togetherWith fadeOut(tween(140))
             } else {
-                fadeIn(tween(200)) togetherWith (slideOutHorizontally(tween(240)) { it / 5 } + fadeOut(tween(160)))
+                fadeIn(tween(260)) togetherWith (slideOutHorizontally(tween(300)) { it / 5 } + fadeOut(tween(280)))
             }
         },
         label = "page"
     ) { o ->
+    CompositionLocalProvider(LocalAppAnimatedScope provides this) {
     when (o) {
         is Overlay.Chapters -> ChaptersPage(
             novel = o.novel, chapters = chapters, onBack = onBack,
@@ -1043,15 +1231,18 @@ fun AppBody(
             // 顶上就会先露出一条底色，看着就是「阅读页上面空一下」再弹满
             var entered by remember(o) { mutableStateOf(false) }
             LaunchedEffect(o) { entered = true }
-            val ease by animateFloatAsState(if (entered) 1f else 0f, tween(220))
+            // 阅读层延后到封面走到约三成处再淡入，与封面交叉淡出；不再让封面图一路放大到底
+            val ease by animateFloatAsState(if (entered) 1f else 0f,
+                tween(300, delayMillis = 140, easing = FastOutSlowInEasing))
             Box(Modifier.fillMaxSize().background(Jin.paper)) {
-                Box(Modifier.fillMaxSize().graphicsLayer { alpha = 0.55f + 0.45f * ease }) {
+                Box(Modifier.fillMaxSize().graphicsLayer { alpha = ease }) {
                     ReaderScreen(
                         bookId = o.novel, index = o.index, chapters = chapters, settings = settings,
                         onBack = onBack, onOpenSettings = onSettings,
                         onGo = { idx -> onOpenChapter(o.novel, idx) },
                         onTheme = { t -> onSettingsChange(settings.copy(theme = t)) },
-                        onOpenPages = { onOpenPages(o.novel) }
+                        onOpenPages = { onOpenPages(o.novel) },
+                        onSettingsChange = onSettingsChange
                     )
                 }
             }
@@ -1077,7 +1268,8 @@ fun AppBody(
                 LibraryPage(
                     novels = novels, novel = novel, chapters = chapters,
                     loading = loading, connected = connected,
-                    importing = importing,
+                    importing = importing, importDone = importDone, importTotal = importTotal,
+                    importCurrent = importCurrent,
                     onRefresh = onRefresh, onImport = onImport, onImportFolder = onImportFolder,
                     onRefreshFolder = onRefreshFolder, onOpen = onOpenNovel,
                     onDetail = { n -> onOpenDetail(n) },
@@ -1111,6 +1303,17 @@ fun AppBody(
                 onOpenChapter = { n, idx -> onOpenChapter(n, idx) }
             )
         }
+    }
+        // 全屏听书页：淡入淡出叠在阅读页之上；退出不打断朗读。
+        AnimatedVisibility(
+            visible = ListenUi.open,
+            enter = fadeIn(tween(220)),
+            exit = fadeOut(tween(160))
+        ) {
+            ListenPage(onClose = { ListenUi.open = false })
+        }
+    }
+    }
     }
     }
 }
@@ -1169,6 +1372,9 @@ fun LibraryPage(
     loading: Boolean,
     connected: Boolean = false,
     importing: Boolean = false,
+    importDone: Int = 0,
+    importTotal: Int = 0,
+    importCurrent: String = "",
     onRefresh: () -> Unit,
     onImport: () -> Unit,
     onImportFolder: () -> Unit = {},
@@ -1183,7 +1389,8 @@ fun LibraryPage(
     val ui = remember { LibUi() }
     LibScreen(
         ui = ui, novels = novels, novel = novel, loading = loading, connected = connected,
-        importing = importing,
+        importing = importing, importDone = importDone, importTotal = importTotal,
+        importCurrent = importCurrent,
         onRefresh = onRefresh, onImport = onImport, onImportFolder = onImportFolder,
         onRefreshFolder = onRefreshFolder, onOpen = onOpen, onDetail = onDetail, onContinue = onContinue,
         onBooksChanged = onBooksChanged, onDetailVisible = onDetailVisible, onOpenMine = onOpenMine
@@ -1193,13 +1400,56 @@ fun LibraryPage(
 @Composable
 private fun LibScreen(
     ui: LibUi, novels: List<NovelInfo>, novel: String?, loading: Boolean, connected: Boolean,
-    importing: Boolean,
+    importing: Boolean, importDone: Int, importTotal: Int,
+    importCurrent: String,
     onRefresh: () -> Unit, onImport: () -> Unit, onImportFolder: () -> Unit, onRefreshFolder: () -> Unit,
     onOpen: (String) -> Unit, onDetail: (String) -> Unit, onContinue: (String, Int) -> Unit,
     onBooksChanged: () -> Unit, onDetailVisible: (Boolean) -> Unit, onOpenMine: () -> Unit = {}
 ) {
     val scrollState = rememberScrollState()
+    // 上滑联动：滚动 0→48dp 内，大标题淡出、导航遮罩渐入（0=顶部展开态，1=收缩导航态）
+    val collapse = with(LocalDensity.current) {
+        (scrollState.value / 48.dp.toPx()).coerceIn(0f, 1f)
+    }
     val pageScope = rememberCoroutineScope()
+    // 每本书在滚动内容内的顶部 window 坐标（px），由网格格子回写；返回后据此判断被点书是否在视口内
+    val bookPos = remember { mutableStateMapOf<String, Float>() }
+    // 视口容器在 window 中的 top，用于把格子 window 坐标换算成滚动内容内偏移
+    var containerTop by remember { mutableFloatStateOf(0f) }
+    var containerH by remember { mutableFloatStateOf(0f) }
+    val padPx = with(LocalDensity.current) { 24.dp.toPx() }
+    // 离开书架时记录的滚动偏移，本组合只恢复一次；避免定位 effect 重跑时把已滚好的位置反复拉回
+    var scrollRestored by remember { mutableStateOf(false) }
+    // 返回书架后，若被点的书（ShelfState.lastId）因重排跑到视口外，先把它滚进可见区再让封面飞回：
+    // 对照 Lumi BookshelfScreen 的 closingBookId + visibleItemsInfo + scrollToItem 定位。
+    // 本工程是普通 Column（非 LazyList），用格子 window 坐标反推内容偏移；位置回写/视口测量是异步的，
+    // 位置、视口、maxValue 任一未就绪就等下一帧（对应键变化后重跑），不强行滚到顶部。
+    // 注意依赖要监听目标书的 top「值」：重排前后 id 不变、仅 top 更新，监听 bookPos.keys 不会触发重跑，
+    // 会拿旧坐标定位造成错位，故把 shelfLastTop 单独提出来做 key。
+    val shelfLastId = ShelfState.lastId
+    val shelfLastTop = bookPos[shelfLastId]
+    LaunchedEffect(novels, shelfLastId, shelfLastTop, containerTop, containerH) {
+        // 先恢复离开书架时的滚动位置，再在恢复后的偏移上判断目标格是否在视口内，避免两次 scrollTo 互相覆盖
+        if (!scrollRestored) {
+            if (ShelfState.scroll > 0) scrollState.scrollTo(ShelfState.scroll)
+            scrollRestored = true
+        }
+        val id = shelfLastId
+        if (id.isBlank()) return@LaunchedEffect
+        // 目标书已不在当前书库（被删 / 被分组筛选隐藏）：放弃定位，不拿残留坐标去滚
+        if (novels.none { it.id == id }) return@LaunchedEffect
+        val winTop = shelfLastTop ?: return@LaunchedEffect
+        if (containerH <= 0f || containerTop <= 0f) return@LaunchedEffect
+        val max = runCatching { scrollState.maxValue }.getOrDefault(0)
+        if (max <= 0f) return@LaunchedEffect
+        val contentTop = winTop - containerTop + scrollState.value
+        val cur = scrollState.value
+        if (contentTop < cur + 8f || contentTop > cur + containerH - 8f) {
+            val target = (contentTop - padPx).toInt().coerceIn(0, max)
+            AppLog.i("shelf", "定位回书架书 $id 视口外 contentTop=${contentTop.toInt()} cur=${cur} h=${containerH.toInt()} → scroll $target")
+            scrollState.scrollTo(target)
+        }
+    }
     val shelfIdx = novels.let { ns ->
         if (ns.isEmpty()) 0 else ((ui.shelfF.roundToInt() % ns.size) + ns.size) % ns.size
     }
@@ -1231,6 +1481,16 @@ private fun LibScreen(
     val shownLoose = if (hitIds == null) looseBooks else looseBooks.filter { it.id in hitIds }
     val shownGroups = if (hitIds == null) allGroups else allGroups.filter { g ->
         runCatching { Library.booksIn(g.id) }.getOrDefault(emptyList()).any { it.id in hitIds }
+    }
+    // 搜索 / 分组切换后，不再渲染的格子其旧 top 会残留在 bookPos 里；清掉不可见条目，避免脏坐标污染定位
+    LaunchedEffect(shownLoose, shownGroups) {
+        val visible = HashSet<String>()
+        shownLoose.forEach { visible.add(it.id) }
+        shownGroups.forEach { g ->
+            visible.add(g.id)
+            runCatching { Library.booksIn(g.id) }.getOrDefault(emptyList()).forEach { visible.add(it.id) }
+        }
+        bookPos.keys.toList().forEach { k -> if (k !in visible) bookPos.remove(k) }
     }
     val closeSearch = { ui.searchOpen = false; ui.sQ = "" }
 
@@ -1284,11 +1544,19 @@ private fun LibScreen(
 
     Column(Modifier.fillMaxSize()) {
         // 顶上这行「书架 N 本 ⋮」绝对定位钉住，底下无论怎么滚它都不动
-        LibTopRow(ui = ui)
+        LibTopRow(
+            ui = ui, collapse = collapse,
+            importing = importing, done = importDone, total = importTotal,
+            current = importCurrent
+        )
         Box(
             Modifier.fillMaxSize()
-                .padding(horizontal = if (isDesktop) 44.dp else 20.dp)
+                .padding(horizontal = if (isDesktop) 44.dp else 16.dp)
                 .clipToBounds()
+                .onGloballyPositioned { cp ->
+                    containerTop = cp.boundsInWindow().top
+                    containerH = cp.size.height.toFloat()
+                }
                 // 搜索展开时，点列表的空白处（没点到书）就把搜索框收回去：
                 // 书自己的点击会先把事件吃掉，所以这里只接到「落空」的那些点
                 .pointerInput(ui.searchOpen) {
@@ -1300,7 +1568,6 @@ private fun LibScreen(
                     .verticalScroll(scrollState)
                     .padding(top = if (isDesktop) 4.dp else 8.dp, bottom = if (isDesktop) 24.dp else 116.dp)
             ) {
-                LibStatusRow(importing = importing)
                 if (hitIds != null && shownLoose.isEmpty() && shownGroups.isEmpty()) {
                     Spacer(Modifier.height(18.dp))
                     Text("没有书名或作者对得上的书，换个词试试", fontSize = 12.sp, color = Jin.inkFaint)
@@ -1309,8 +1576,17 @@ private fun LibScreen(
                         ui = ui, novels = novels, looseBooks = shownLoose,
                         allGroups = shownGroups, libMap = libMap,
                         searchKey = sKey, searching = hitIds != null,
-                        onContinue = { id, ch -> closeSearch(); onContinue(id, ch) },
+                        onBookPos = { id, top -> bookPos[id] = top },
+                        onContinue = { id, ch ->
+                            closeSearch()
+                            ShelfState.scroll = scrollState.value; ShelfState.lastId = id
+                            onContinue(id, ch)
+                        },
                         afterChange = { afterChange() },
+                        onDetail = { id ->
+                            ShelfState.scroll = scrollState.value; ShelfState.lastId = id
+                            onDetail(id)
+                        },
                         onAdd = onImport
                     )
                 }
@@ -1330,62 +1606,12 @@ private fun LibScreen(
             // 这里只留编辑态动作条：默认不显示，点编辑后才在 dock 上方弹出。
             // 编辑态动作条：绝对定位浮在 dock 上方，与 dock 同宽、同材质，高度只矮 1/5。
             // 列表本身不动（不挤占、不插两行按钮），点列表照样选书
+            // 编辑态动作条：默认不显示，点编辑后才在 dock 上方弹出；抽成独立组件
             if (ui.editMode && !ui.searchOpen) {
-                val allBookIds = remember(ui.libVer, shownLoose, shownGroups) {
-                    (shownLoose.map { it.id } + shownGroups.flatMap { g ->
-                        runCatching { Library.booksIn(g.id) }.getOrDefault(emptyList()).map { it.id }
-                    }).toSet()
-                }
-                val allGroupIds = remember(shownGroups) { shownGroups.map { it.id }.toSet() }
-                val everythingOn = allBookIds.isNotEmpty() &&
-                    ui.selBooks.containsAll(allBookIds) && ui.selGroups.containsAll(allGroupIds)
-                val nSel = ui.selBooks.size + ui.selGroups.size
-                Column(
-                    Modifier.align(Alignment.BottomCenter).padding(bottom = 104.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    if (ui.infoTip.isNotBlank()) {
-                        Text(
-                            ui.infoTip, fontSize = 11.sp, color = Jin.ember,
-                            modifier = Modifier.padding(bottom = 6.dp)
-                                .clip(RoundedCornerShape(999.dp))
-                                .background(Jin.card.copy(alpha = 0.92f))
-                                .padding(horizontal = 10.dp, vertical = 4.dp)
-                        )
-                    }
-                    GlassSurface(
-                        shape = RoundedCornerShape(24.dp), shadow = 14.dp,
-                        modifier = Modifier.width(dockBarWidth(3)).height(DockBarH * 0.8f)
-                    ) {
-                        Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
-                            EditBarAction(
-                                if (everythingOn) "取消" else "全选",
-                                active = nSel > 0, modifier = Modifier.weight(1f)
-                            ) {
-                                if (everythingOn) { ui.selBooks = emptySet(); ui.selGroups = emptySet() }
-                                else { ui.selBooks = allBookIds; ui.selGroups = allGroupIds }
-                                AppLog.i("shelf", "编辑条${if (everythingOn) "取消全选" else "全选"}：${ui.selBooks.size} 本 / ${ui.selGroups.size} 组")
-                            }
-                            EditBarAction("分组", false, Modifier.weight(1f)) {
-                                ui.askNewGroup = true
-                                ui.afterNewGroup = ui.selBooks.isNotEmpty()
-                            }
-                            EditBarAction("移入", false, Modifier.weight(1f)) {
-                                if (ui.selBooks.isEmpty()) ui.infoTip = "先选书再移入分组" else ui.askGroup = true
-                            }
-                            EditBarAction("删除", false, Modifier.weight(1f)) {
-                                if (ui.selGroups.isNotEmpty()) ui.askDelGroup = ui.selGroups.first()
-                                else if (ui.selBooks.isNotEmpty()) ui.delConfirm = ui.selBooks
-                                else ui.infoTip = "先点一下要删的书或分组，再按删除"
-                            }
-                            EditBarAction("完成", true, Modifier.weight(1f)) {
-                                ui.editMode = false
-                                ui.selBooks = emptySet(); ui.selGroups = emptySet()
-                                ui.infoTip = ""
-                            }
-                        }
-                    }
-                }
+                LibEditBar(
+                    ui = ui, shownLoose = shownLoose, shownGroups = shownGroups,
+                    modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 104.dp)
+                )
             }
         }
     }
@@ -1403,11 +1629,84 @@ private fun LibScreen(
     PlatformBackHandler(enabled = ui.searchOpen) { closeSearch() }
 }
 
+/** 书架编辑态动作条：全选/分组/移入/删除/完成，选中集合与提示语都挂在 ui 上 */
 @Composable
-private fun LibTopRow(ui: LibUi) {
-    val side = if (isDesktop) 44.dp else 20.dp
+private fun LibEditBar(
+    ui: LibUi,
+    shownLoose: List<NovelInfo>,
+    shownGroups: List<LibGroup>,
+    modifier: Modifier
+) {
+    val allBookIds = remember(ui.libVer, shownLoose, shownGroups) {
+        (shownLoose.map { it.id } + shownGroups.flatMap { g ->
+            runCatching { Library.booksIn(g.id) }.getOrDefault(emptyList()).map { it.id }
+        }).toSet()
+    }
+    val allGroupIds = remember(shownGroups) { shownGroups.map { it.id }.toSet() }
+    val everythingOn = allBookIds.isNotEmpty() &&
+        ui.selBooks.containsAll(allBookIds) && ui.selGroups.containsAll(allGroupIds)
+    val nSel = ui.selBooks.size + ui.selGroups.size
+    Column(
+        modifier,
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        if (ui.infoTip.isNotBlank()) {
+            Text(
+                ui.infoTip, fontSize = 11.sp, color = Jin.ember,
+                modifier = Modifier.padding(bottom = 6.dp)
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(Jin.card.copy(alpha = 0.92f))
+                    .padding(horizontal = 10.dp, vertical = 4.dp)
+            )
+        }
+        GlassSurface(
+            shape = RoundedCornerShape(24.dp), shadow = 14.dp,
+            modifier = Modifier.width(dockBarWidth(3)).height(DockBarH * 0.8f)
+        ) {
+            Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
+                EditBarAction(
+                    if (everythingOn) "取消" else "全选",
+                    active = nSel > 0, modifier = Modifier.weight(1f)
+                ) {
+                    if (everythingOn) { ui.selBooks = emptySet(); ui.selGroups = emptySet() }
+                    else { ui.selBooks = allBookIds; ui.selGroups = allGroupIds }
+                    AppLog.i("shelf", "编辑条${if (everythingOn) "取消全选" else "全选"}：${ui.selBooks.size} 本 / ${ui.selGroups.size} 组")
+                }
+                EditBarAction("分组", false, Modifier.weight(1f)) {
+                    ui.askNewGroup = true
+                    ui.afterNewGroup = ui.selBooks.isNotEmpty()
+                }
+                EditBarAction("移入", false, Modifier.weight(1f)) {
+                    if (ui.selBooks.isEmpty()) ui.infoTip = "先选书再移入分组" else ui.askGroup = true
+                }
+                EditBarAction("删除", false, Modifier.weight(1f)) {
+                    if (ui.selGroups.isNotEmpty()) ui.askDelGroup = ui.selGroups.first()
+                    else if (ui.selBooks.isNotEmpty()) ui.delConfirm = ui.selBooks
+                    else ui.infoTip = "先点一下要删的书或分组，再按删除"
+                }
+                EditBarAction("完成", true, Modifier.weight(1f)) {
+                    ui.editMode = false
+                    ui.selBooks = emptySet(); ui.selGroups = emptySet()
+                    ui.infoTip = ""
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LibTopRow(
+    ui: LibUi,
+    collapse: Float,
+    importing: Boolean = false,
+    done: Int = 0,
+    total: Int = 0,
+    current: String = "",
+) {
+    val side = if (isDesktop) 44.dp else 16.dp
     val topPad = if (isDesktop) 30.dp else 6.dp
-    val barH = 38.dp
+    val barH = 56.dp
+    val roundBtn = 40.dp
     // 与二级页 TopBarGlass 同款：页面底色实心段 + 尾带向下渐隐，色面用 paper 不压白/黑块
     val bus = SettingsBus.version
     val barAlpha = (Prefs.get("menuAlpha", "100").toIntOrNull() ?: 100).coerceIn(45, 100) / 100f
@@ -1430,12 +1729,12 @@ private fun LibTopRow(ui: LibUi) {
         val open = ui.searchOpen
         val ease = CubicBezierEasing(0.22f, 0.86f, 0.2f, 1f)
         val w by animateDpAsState(
-            targetValue = if (open) fullW else barH,
+            targetValue = if (open) fullW else roundBtn,
             animationSpec = tween(220, easing = ease), label = "搜索框宽度"
         )
         // 收起时搜索钮缩回右边，与 ⋮ 之间留 26dp（两颗圆钮要拉得开，不挤在一起）；展开时顶到行首
         val x by animateDpAsState(
-            targetValue = if (open) 0.dp else (fullW - barH * 2 - 26.dp),
+            targetValue = if (open) 0.dp else (fullW - roundBtn * 2 - 26.dp),
             animationSpec = tween(220, easing = ease), label = "搜索框左移"
         )
         val chrome by animateFloatAsState(
@@ -1446,6 +1745,12 @@ private fun LibTopRow(ui: LibUi) {
         // 否则刚点放大镜那一瞬，光标会在小圆钮里先冒出来。长开了再装输入框、再取焦点。
         val wide = w >= fullW * 0.92f
 
+        // 滚动收缩态的导航遮罩：随 collapse 渐入的纸色实色条，盖住下方穿过的封面
+        Box(
+            Modifier.fillMaxWidth().height(barH)
+                .background(Jin.paper.copy(alpha = collapse * barAlpha))
+        )
+
         // 照参考 GlassTopAppBar：标题在左、右侧动作钮在同一行，不再上下叠两行。
         // 搜索胶囊单独浮在这行上面（绝对定位），这样它长成整行时不吃标题与 ⋮ 的占位，
         // 也不会把整行挤出屏幕右边
@@ -1454,16 +1759,25 @@ private fun LibTopRow(ui: LibUi) {
                 Modifier.fillMaxWidth().height(barH),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    "书架", fontSize = 27.sp,
-                    fontWeight = FontWeight.Normal, color = Jin.ink,
-                    modifier = Modifier.alpha(chrome)
-                )
-                Spacer(Modifier.weight(1f))
+                Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            "书架",
+                            fontSize = (40 + (11 - 40) * collapse).sp,
+                            fontWeight = FontWeight(800),
+                            letterSpacing = (-1).sp,
+                            color = Jin.ink,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.alpha(chrome * (1f - collapse))
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        ImportingCapsule(importing, done, total, current)
+                    }
+                }
                 // 全部折叠进这一颗 ⋮：本机书库、导入、整理、同步都在里面
                 Box(
                     Modifier.alpha(chrome)
-                        .size(barH)
+                        .size(roundBtn)
                         .clip(pill)
                         .background(Jin.card)
                         .clickable {
@@ -1488,7 +1802,8 @@ private fun LibTopRow(ui: LibUi) {
             Box(
                 Modifier
                     .offset(x = x)
-                    .height(barH)
+                    .align(Alignment.Center)
+                    .height(if (open) barH else roundBtn)
                     .width(w)
                     .clip(pill)
                     .background(Jin.card)
@@ -1635,18 +1950,38 @@ private fun shelfGroupDefs(): List<Pair<String, String>> {
     return out
 }
 
+/** 导入中标题后缀：紧挨「书架」标题，小转圈 + 进度 + 当前书名；不导入时不占位。 */
 @Composable
-private fun LibStatusRow(importing: Boolean) {
-    // 原来这里一整行都在报「本机书库 · N 本」和一排分类 chip，现在全撤了：
-    // 导入进度是唯一值得留的，其余都收进 ⋮ 和「书籍列表」右边那颗三横钮里
+private fun ImportingCapsule(
+    importing: Boolean,
+    done: Int,
+    total: Int,
+    current: String = "",
+    modifier: Modifier = Modifier,
+) {
     if (!importing) return
+    val label = buildString {
+        if (total > 1) append("导入中 $done/$total")
+        else append("正在导入")
+        if (current.isNotBlank()) {
+            append(" · 《")
+            append(current.substringBeforeLast('.', current))
+            append("》")
+        }
+    }
     Row(
-        Modifier.fillMaxWidth().height(18.dp),
+        modifier,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        CircularProgressIndicator(Modifier.size(12.dp), strokeWidth = 1.5.dp, color = Jin.inkFaint)
-        Spacer(Modifier.width(6.dp))
-        Text("正在解析并导入…", fontSize = 11.sp, color = Jin.inkFaint)
+        CircularProgressIndicator(
+            Modifier.size(12.dp), strokeWidth = 1.5.dp, color = Jin.ember
+        )
+        Spacer(Modifier.width(8.dp))
+        Text(
+            label,
+            fontSize = 12.sp, color = Jin.inkSoft,
+            maxLines = 1, overflow = TextOverflow.Ellipsis
+        )
     }
 }
 
@@ -1655,7 +1990,9 @@ private fun LibListBlock(
     ui: LibUi, novels: List<NovelInfo>, looseBooks: List<NovelInfo>,
     allGroups: List<LibGroup>, libMap: Map<String, LibBook>,
     searchKey: String = "", searching: Boolean = false,
+    onBookPos: (String, Float) -> Unit = { _, _ -> },
     onContinue: (String, Int) -> Unit, afterChange: () -> Unit,
+    onDetail: (String) -> Unit,
     onAdd: () -> Unit = {}
 ) {
     Spacer(Modifier.height(16.dp))
@@ -1707,7 +2044,9 @@ private fun LibListBlock(
         Spacer(Modifier.height(4.dp))
     }
     val tapBook: (NovelInfo) -> Unit = { n -> onContinue(n.id, Library.progress(n.id)?.chapter ?: 0) }
-    val longBook: (NovelInfo) -> Unit = { n -> ui.detailId = n.id }
+    // 长按 → 外层 Overlay.Detail 路由（BookDetailRoute），与书架同处 AnimatedContent，
+    // 封面共享元素才有两端同时布局的窗口；走内部 ui.detailId 会提前 return 把书架销毁，飞不起来。
+    val longBook: (NovelInfo) -> Unit = { n -> onDetail(n.id) }
     val selectBook: (String) -> Unit = { id ->
         ui.selBooks = if (id in ui.selBooks) ui.selBooks - id else ui.selBooks + id
     }
@@ -1735,6 +2074,7 @@ private fun LibListBlock(
             BookGrid(
                 books = looseBooks, folders = allGroups, lib = libMap, cols = ui.gcols,
                 editMode = ui.editMode, selBooks = ui.selBooks, selGroups = ui.selGroups,
+                onBookPos = onBookPos,
                 onTap = tapBook, onLong = longBook,
                 onSelectBook = selectBook, onFolderTap = openFolder, onFolderSelect = selectFolder,
                 onMergeBook = { src, dst ->
@@ -1757,6 +2097,7 @@ private fun LibListBlock(
             BookRows(
                 books = looseBooks, folders = allGroups, lib = libMap, cols = ui.gcols, editMode = ui.editMode,
                 selBooks = ui.selBooks, selGroups = ui.selGroups,
+                onBookPos = onBookPos,
                 onTap = tapBook, onLong = longBook,
                 onSelectBook = selectBook, onFolderTap = openFolder, onFolderSelect = selectFolder,
                 onAdd = onAdd
@@ -1799,7 +2140,7 @@ private fun LibMenuDialog(
                         7.dp, RoundedCornerShape(14.dp), clip = false,
                         ambientColor = Color(0x14000000), spotColor = Color(0x14000000)
                     ),
-                color = if (Skin.dark) Color(0xFF23201C) else Color(0xFFFDF8EE),
+                color = Jin.card,
                 shape = RoundedCornerShape(14.dp),
                 border = BorderStroke(1.dp, Jin.hairline)
             ) {
@@ -1811,8 +2152,6 @@ private fun LibMenuDialog(
                     DividerLine()
                     ShelfMenuRow("书架布局", shelfLayoutLabel(ui), arrow = true) { ui.menuSheet = "layout" }
                     ShelfMenuRow("整理书架", "", arrow = true) { ui.menuSheet = "add" }
-                    DividerLine()
-                    ShelfMenuRow("我的 / 设置", "", arrow = false) { ui.menu = false; onOpenMine() }
                 }
             }
         } else {
@@ -1825,7 +2164,7 @@ private fun LibMenuDialog(
                         10.dp, RoundedCornerShape(22.dp), clip = false,
                         ambientColor = Color(0x16000000), spotColor = Color(0x16000000)
                     ),
-                color = if (Skin.dark) Color(0xFF23201C) else Color(0xFFFDF8EE),
+                color = Jin.card,
                 shape = RoundedCornerShape(22.dp),
                 border = BorderStroke(1.dp, Jin.hairline)
             ) {
@@ -2170,7 +2509,10 @@ private fun DefaultCoverDialog(
                         Text("全部书都用默认封面", fontSize = 13.sp, color = Jin.ink)
                         Text("打开后书架上所有书都显示这一张，单本自己的封面暂时不显示", fontSize = 10.sp, color = Jin.inkFaint)
                     }
-                    Switch(checked = all, onCheckedChange = onToggleAll, modifier = Modifier.scale(0.8f))
+                    Switch(
+                        checked = all, onCheckedChange = onToggleAll,
+                        modifier = Modifier.scale(0.8f), colors = appSwitchColors()
+                    )
                 }
                 DividerLine()
                 Text(
@@ -2348,7 +2690,7 @@ private fun BookInfoDialog(
             Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 16.dp)) {
                 DlgTitle("书籍信息", onClose)
                 Row(Modifier.padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.width(64.dp).height(88.dp).clip(RoundedCornerShape(6.dp))
+                    Box(Modifier.width(64.dp).height(88.dp).clip(RoundedCornerShape(0.dp))
                         .background(Color(0xFFF6EEDE)), contentAlignment = Alignment.Center) {
                         if (bmp != null) Image(bmp, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
                         else Text(cleanTitle(book.title).take(4), fontFamily = FontFamily.Serif,
@@ -2693,7 +3035,7 @@ private fun ShelfCoverCard(title: String, count: Int, bare: Boolean = false) {
                 .padding(start = 8.dp, end = 8.dp, top = 14.dp, bottom = 10.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            Text("烬 读 天 下", fontSize = 5.sp, color = paperFaint, letterSpacing = 0.4.sp, maxLines = 1)
+            Text("悦 听", fontSize = 5.sp, color = paperFaint, letterSpacing = 0.4.sp, maxLines = 1)
             Spacer(Modifier.height(14.dp))
             VerticalTitle(
                 title = title,
@@ -2744,8 +3086,8 @@ private fun bookAccent(id: String): Color {
 private fun BookFace(title: String, count: Int, accent: Color) {
     BoxWithConstraints(
         Modifier.fillMaxSize()
-            .background(Color(0xFFF1E6CE), RoundedCornerShape(1.dp))
-            .border(1.dp, Jin.hairline, RoundedCornerShape(1.dp))
+            .background(Color(0xFFF1E6CE), RoundedCornerShape(0.dp))
+            .border(1.dp, Jin.hairline, RoundedCornerShape(0.dp))
     ) {
         val bookH = maxHeight
         // 书脊那道朱红
@@ -2767,8 +3109,8 @@ private fun BookFace(title: String, count: Int, accent: Color) {
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.SpaceEvenly
                 ) {
-                    Text("烬", fontSize = 8.5.sp, lineHeight = 9.sp, color = accent, maxLines = 1)
-                    Text("读", fontSize = 8.5.sp, lineHeight = 9.sp, color = accent, maxLines = 1)
+                    Text("悦", fontSize = 8.5.sp, lineHeight = 9.sp, color = accent, maxLines = 1)
+                    Text("听", fontSize = 8.5.sp, lineHeight = 9.sp, color = accent, maxLines = 1)
                 }
             }
         }
@@ -2803,7 +3145,7 @@ private fun NovelCover(n: NovelInfo, modifier: Modifier = Modifier,
             bitmap = bmp,
             contentDescription = cleanTitle(n.title),
             contentScale = ContentScale.Crop,
-            modifier = modifier.clip(RoundedCornerShape(4.dp))
+            modifier = modifier.clip(RoundedCornerShape(0.dp))
         )
     }
 }
@@ -2850,8 +3192,7 @@ fun BookDetailPage(
     onRead: (Int) -> Unit,
     onEditInfo: () -> Unit,
     onDelete: () -> Unit,
-    onShelfChanged: () -> Unit = {},
-    onTogglePrivate: () -> Unit = {}
+    onShelfChanged: () -> Unit = {}
 ) {
     var reTick by remember { mutableIntStateOf(0) }          // 换编码重读后 +1，让目录与进度重新取
     val chapters = remember(book.id, reTick) { Library.chapters(book.id) }
@@ -2874,6 +3215,7 @@ fun BookDetailPage(
     val wordTotal = chapters.sumOf { it.chars }
     // 系统返回键 / 全面屏手势返回都先关详情，不落到「再滑一次退出」
     PlatformBackHandler(enabled = true) { onBack() }
+    val backdrop = rememberPageBackdrop()
     // 左边缘右划返回（跟阅读页一个手感）
     val edgePx = with(LocalDensity.current) { 84.dp.toPx() }
     val swipePx = with(LocalDensity.current) { 96.dp.toPx() }
@@ -2900,7 +3242,8 @@ fun BookDetailPage(
     ) {
         // 背景：这本的封面放大、磨砂一样糊开，通栏铺到屏高的三分之二，往下淡回纸色
         DetailBackdrop(bmp = bmp, height = maxHeight * 0.66f)
-        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+        Column(Modifier.fillMaxSize().pageBackdropRecord(backdrop)
+            .verticalScroll(rememberScrollState())
             .padding(top = 56.dp, start = if (isDesktop) 44.dp else 18.dp, end = if (isDesktop) 44.dp else 18.dp)) {
             DetailHead(book = book, chapters = chapters, prog = prog, bmp = bmp)
             Spacer(Modifier.height(18.dp))
@@ -2935,8 +3278,7 @@ fun BookDetailPage(
             chapterCount = chapterCount,
             wordTotal = wordTotal,
             onBack = onBack, onEditInfo = onEditInfo,
-            privateOn = Library.isPrivate(book.id),
-            onTogglePrivate = { onTogglePrivate() }
+            backdrop = backdrop
         )
     }
 
@@ -3075,20 +3417,14 @@ private fun DetailTop(
     wordTotal: Int,
     onBack: () -> Unit,
     onEditInfo: () -> Unit,
-    privateOn: Boolean = false,
-    onTogglePrivate: () -> Unit = {}
+    backdrop: PageBackdrop? = null
 ) {
     MdTopBar(
         title = book.title,
         subtitle = "${chapterCount} 章 · 共 $wordTotal 字",
         onBack = onBack,
+        backdrop = backdrop,
         actions = {
-            MdTopBarIcon(
-                Icons.Outlined.Lock,
-                if (privateOn) "取消私密" else "移入私密",
-                onClick = { onTogglePrivate() }
-            )
-            Spacer(Modifier.width(4.dp))
             MdTopBarIcon(Icons.Outlined.Edit, "改信息") { onEditInfo() }
         }
     )
@@ -3102,11 +3438,11 @@ private fun DetailHead(
     val pct = prog?.percent ?: 0f
     val cur = prog?.chapter ?: 0
     Row(Modifier.fillMaxWidth().padding(top = 8.dp)) {
-        Box(Modifier.width(96.dp).height(133.dp).shadow(3.dp, RoundedCornerShape(4.dp))) {
+        Box(Modifier.width(96.dp).height(133.dp).shadow(3.dp, RoundedCornerShape(0.dp)).sharedBookCover(book.id)) {
             if (bmp == null) BookFace(cleanTitle(book.title), book.chapterCount, bookAccent(book.id))
             else Image(bitmap = bmp, contentDescription = cleanTitle(book.title),
                 contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(4.dp)))
+                modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(0.dp)))
         }
         Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f)) {
@@ -3222,6 +3558,15 @@ private fun DetailActions(
 }
 }
 
+/** 书架网格拖拽/长按状态：跨格共享，收进状态对象，避免堆在 BookGrid 主闭包槽位 */
+private class BookGridDrag {
+    val dragging = mutableIntStateOf(-1)
+    val off = mutableStateOf(Offset.Zero)
+    val hot = mutableIntStateOf(-1)
+    val moved = mutableFloatStateOf(0f)
+    val longAt = mutableLongStateOf(0L)
+}
+
 @Composable
 private fun BookGrid(
     books: List<NovelInfo>,
@@ -3231,6 +3576,7 @@ private fun BookGrid(
     editMode: Boolean,
     selBooks: Set<String>,
     selGroups: Set<String>,
+    onBookPos: (String, Float) -> Unit = { _, _ -> },
     onTap: (NovelInfo) -> Unit,
     onLong: (NovelInfo) -> Unit,
     onSelectBook: (String) -> Unit,
@@ -3241,314 +3587,226 @@ private fun BookGrid(
     onAdd: () -> Unit = {}
 ) {
     // 一格 = 一个文件夹或一本书；文件夹排前面。有书时末尾留一个「＋」导入格；
-    // 空书架时「＋」导入格固定在第一格，后面补 3 行占位空格，让空态也有书架轮廓。
+    // 空书架只保留一个导入格占位，不再补多行空格。
     val emptyShelf = folders.isEmpty() && books.isEmpty()
     val cells: List<Pair<LibGroup?, NovelInfo?>> = remember(folders, books, lib, cols) {
         val real = folders.map { g -> g to null as NovelInfo? } +
             books.map { null as LibGroup? to it }
-        if (real.isEmpty()) {
-            listOf(null to null) + List(cols * 3 - 1) { Pair<LibGroup?, NovelInfo?>(null, null) }
-        } else {
-            real + listOf(null to null)
-        }
+        if (real.isEmpty()) listOf(null to null) else real + listOf(null to null)
     }
     val addIdx = if (emptyShelf) 0 else cells.lastIndex
     BoxWithConstraints(Modifier.fillMaxWidth()) {
-        val gap = 10.dp
-        val padX = 10.dp
-        val cellW = (maxWidth - padX * 2 - gap * (cols - 1)) / cols.toFloat()
-        val cellH = cellW / 0.66f + 8.dp
+        val gap = 12.dp
+        val cellW = maxWidth / cols.toFloat()
+        val cellH = cellW / 0.75f
         val dCol = with(LocalDensity.current) { (cellW + gap).toPx() }
         val dRow = with(LocalDensity.current) { (cellH + gap).toPx() }
-        var dragging by remember { mutableStateOf<Int?>(null) }
-        var off by remember { mutableStateOf(Offset.Zero) }
-        var hot by remember { mutableStateOf(-1) }
-        var moved by remember { mutableStateOf(0f) }
-        // 长按起身之后，抬手那一下不要再当成点击（否则长按进详情后又会弹去阅读）
-        var longAt by remember { mutableStateOf(0L) }
+        val drag = remember { BookGridDrag() }
 
-        // 三视图那本书：正面长方形 + 俯视/右视平行四边形，纵深取格宽 9.5%；
-        // 书底压到格子底往上 14dp，玻璃底边与书底平齐、高度是正面高的三分之一，木托条正好落在它下面
-        val capH = cellW / 0.66f
-        val dep = cellW * 0.048f
-        val woodH = 12.dp
-        val bookBottom = capH - woodH - 2.dp
-        val faceH = bookBottom - dep
-        val glassH = faceH / 3f
-        val glassTop = bookBottom - glassH
-
-        Box(
-            Modifier.fillMaxWidth()
-                .background(
-                    Brush.verticalGradient(
-                        listOf(Color(0xFF473B31), Color(0xFF352A21), Color(0xFF241C17))
-                    ),
-                    RoundedCornerShape(14.dp)
-                )
-                .border(1.dp, Color(0x1FFFFFFF), RoundedCornerShape(14.dp))
-                .padding(vertical = 10.dp)
-        ) {
-            Column(Modifier.fillMaxWidth()) {
-                cells.chunked(cols).forEachIndexed { rowIdx, row ->
-                    Box(Modifier.fillMaxWidth()) {
-                        Row(
-                            Modifier.fillMaxWidth().padding(horizontal = padX),
-                            horizontalArrangement = Arrangement.spacedBy(gap)
-                        ) {
-                    row.forEachIndexed { colIdx, cell ->
-                        val idx = rowIdx * cols + colIdx
-                        val g = cell.first
-                        val b = cell.second
-                        val key = g?.id ?: b?.id ?: ""
-                        val isSel = if (g != null) g.id in selGroups else b != null && b.id in selBooks
-                        val isDrag = dragging == idx
-                        val isHot = hot == idx && dragging != null && dragging != idx
-                        Column(
-                            Modifier.weight(1f)
-                                .graphicsLayer {
-                                    if (isDrag) {
-                                        translationX = off.x
-                                        translationY = off.y
-                                        scaleX = 0.94f; scaleY = 0.94f
-                                    }
-                                }
-                                .zIndex(if (isDrag) 6f else 0f)
-                                .pointerInput(key, editMode, cells.size) {
-                                    // 只有编辑模式才拖拽排序；平时的长按专给「进书籍详情」用
-                                    if (!editMode) return@pointerInput
-                                    detectDragGesturesAfterLongPress(
-                                        onDragStart = {
-                                            dragging = idx
-                                            off = Offset.Zero
-                                            moved = 0f
-                                            hot = -1
-                                            longAt = nowMillis()
-                                        },
-                                        onDrag = { ch, d ->
-                                            ch.consume()
-                                            off += d
-                                            moved += kotlin.math.abs(d.x) + kotlin.math.abs(d.y)
-                                            val nc = (colIdx + (off.x / dCol).roundToInt()).coerceIn(0, cols - 1)
-                                            val nr = (rowIdx + (off.y / dRow).roundToInt()).coerceAtLeast(0)
-                                            val t = nr * cols + nc
-                                            hot = if (t in cells.indices && t != idx) t else -1
-                                        },
-                                        onDragEnd = {
-                                            val t = hot
-                                            dragging = null
-                                            hot = -1
-                                            val src = b
-                                            if (moved >= 24f && src != null && t >= 0) {
-                                                val dstG = cells[t].first
-                                                val dstB = cells[t].second
-                                                if (dstG != null) onMoveIntoFolder(src.id, dstG.id)
-                                                else if (dstB != null) onMergeBook(src.id, dstB.id)
-                                            }
-                                            off = Offset.Zero
-                                            moved = 0f
-                                            longAt = nowMillis()
-                                        },
-                                        onDragCancel = { dragging = null; hot = -1; off = Offset.Zero; moved = 0f; longAt = nowMillis() }
-                                    )
-                                }
-                                .combinedClickable(
-                                    interactionSource = remember { MutableInteractionSource() },
-                                    indication = null,
-                                    onClick = {
-                                        if (g == null && b == null) {
-                                            if (idx == addIdx) onAdd()
-                                            return@combinedClickable
-                                        }
-                                        if (nowMillis() - longAt < 400) Unit
-                                        else if (editMode) { if (g != null) onFolderSelect(g.id) else b?.let { onSelectBook(it.id) } }
-                                        else if (g != null) onFolderTap(g) else b?.let(onTap)
-                                    },
-                                    onLongClick = {
-                                        if (editMode) Unit
-                                        else {
-                                            AppLog.i("shelf", "长按 ${b?.title ?: g?.name ?: ""} → 详情")
-                                            if (b != null) onLong(b) else if (g != null) onFolderTap(g)
-                                        }
-                                    }
-                                )
-                                .padding(2.dp)
-                        ) {
-                            if (g != null) {
-                                // 文件夹也占一块和书一样大的格子：先按书封比例定高，
-                                // 里面再按同一套三视图摆卡面，这样玻璃、木托才压在同一条线上
-                                Box(Modifier.fillMaxWidth().aspectRatio(0.66f)) {
-                                    FolderFace(g, lib.values.count { it.group == g.id }, isSel)
-                                }
-                            } else if (b != null) {
-                                // 书格里只剩书本身：章数角标、封面上的书名都撤了，
-                                // 书名统一落在下面那块木托上（见 BookGrid 托盘上那一行小字）
-                                Box(Modifier.fillMaxWidth().aspectRatio(0.66f)) {
-                                    BookCell3D(b, isSel, isHot)
-                                    // 选中的书要一眼看得出来：整张压一层暖光 + 一圈粗描边 + 右上角实心勾
-                                    if (isSel) {
-                                        Box(
-                                            Modifier.matchParentSize()
-                                                .background(Jin.ember.copy(alpha = 0.22f), RoundedCornerShape(6.dp))
-                                        )
-                                        Box(
-                                            Modifier.matchParentSize()
-                                                .border(2.5.dp, Jin.ember, RoundedCornerShape(6.dp))
-                                        )
-                                        Box(
-                                            Modifier.align(Alignment.TopEnd).padding(1.dp)
-                                                .size(27.dp).clip(CircleShape).background(Jin.ember),
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            Icon(
-                                                Icons.Default.Check, contentDescription = "已选",
-                                                tint = Color.White, modifier = Modifier.size(15.dp)
-                                            )
-                                        }
-                                    }
-                                }
-                            } else {
-                                // 「＋」导入格（空态在首格、有书在末格）；其余是占位空格（只画淡框，无图标）
-                                val isAdd = idx == addIdx
-                                Box(Modifier.fillMaxWidth().aspectRatio(0.66f), contentAlignment = Alignment.Center) {
-                                    Box(
-                                        Modifier.fillMaxSize().clip(RoundedCornerShape(6.dp))
-                                            .border(1.dp, Jin.inkFaint.copy(alpha = if (isAdd) 0.5f else 0.22f), RoundedCornerShape(6.dp)),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        if (isAdd) Icon(Icons.Default.Add, contentDescription = "添加",
-                                            tint = Jin.inkFaint, modifier = Modifier.size(22.dp))
-                                    }
-                                }
-                            }
+        Column(Modifier.fillMaxWidth()) {
+            cells.chunked(cols).forEachIndexed { rowIdx, row ->
+                Box(Modifier.fillMaxWidth()) {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(gap)
+                    ) {
+                        row.forEachIndexed { colIdx, cell ->
+                            val idx = rowIdx * cols + colIdx
+                            val gv = cell.first
+                            val bv = cell.second
+                            BookGridCell(
+                                modifier = Modifier.weight(1f),
+                                idx = idx, rowIdx = rowIdx, colIdx = colIdx, g = gv, b = bv,
+                                drag = drag, lib = lib, cols = cols, dCol = dCol, dRow = dRow,
+                                cells = cells, addIdx = addIdx, editMode = editMode,
+                                isSel = if (gv != null) gv.id in selGroups
+                                    else bv != null && bv.id in selBooks,
+                                onBookPos = onBookPos,
+                                onTap = onTap, onLong = onLong, onSelectBook = onSelectBook,
+                                onFolderTap = onFolderTap, onFolderSelect = onFolderSelect,
+                                onMergeBook = onMergeBook, onMoveIntoFolder = onMoveIntoFolder, onAdd = onAdd
+                            )
                         }
+                        repeat(cols - row.size) { Spacer(Modifier.weight(1f)) }
                     }
-                    repeat(cols - row.size) { Spacer(Modifier.weight(1f)) }
-                        }
-                        // 磨砂玻璃：通长一条，压在书的前面把书托住，高度是书的三分之一，底边和书底平齐
-                        FrostGlass(
-                            Modifier.fillMaxWidth().offset(y = glassTop).height(glassH),
-                            shape = RoundedCornerShape(3.dp)
-                        )
-                        // 胡桃木托架：玻璃底下一条，和玻璃一样宽，厚度和书脊厚一致
-                        Box(
-                            Modifier.fillMaxWidth().offset(y = glassTop + glassH).height(woodH)
-                                .background(
-                                    Brush.verticalGradient(
-                                        listOf(Color(0xFF6E4A31), Color(0xFF553520), Color(0xFF3E2617))
-                                    ),
-                                    RoundedCornerShape(3.dp)
-                                )
-                        )
-                        Box(
-                            Modifier.fillMaxWidth().offset(y = glassTop + glassH).height(1.5.dp)
-                                .background(Color(0x33FFFFFF))
-                        )
-                        // 书名落在木托上：一格一行小字、居中、放不下就省略号。
-                        // 封面上不再写任何字，所以不管这本书自带封面还是烘出来的封面，都只在这儿露一次名字
-                        Row(
-                            Modifier.fillMaxWidth()
-                                .offset(y = glassTop + glassH)
-                                .height(woodH)
-                                // 木托上沿有一道高光，字压在正中会看着偏高，往下挪 1.5dp 才落在托板中间
-                                .padding(top = 3.dp)
-                                .padding(horizontal = padX + 2.dp),
-                            horizontalArrangement = Arrangement.spacedBy(gap)
-                        ) {
-                            row.forEach { cell ->
-                                Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
-                                    val nb = cell.second
-                                    if (nb != null) Text(
-                                        cleanTitle(nb.title),
-                                        fontSize = 7.sp,
-                                        lineHeight = 8.sp,
-                                        color = Color(0xFFEDDDC0),
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        textAlign = TextAlign.Center
-                                    )
-                                }
-                            }
-                            repeat(cols - row.size) { Spacer(Modifier.weight(1f)) }
-                        }
-                    }
-                    Spacer(Modifier.height(gap + 4.dp))
                 }
+                Spacer(Modifier.height(gap))
             }
         }
     }
 }
 
-/**
- * 九宫格里的一格：一本按三视图画的立体书 —— 正面长方形、俯视图与右视图都是平行四边形，
- * 三个面共用封面右上角那一个顶点。柜板、玻璃、木托由整排统一画。
- */
+/** 书架网格单格：文件夹/书/添加格三视图 + 长按拖拽与点击，拖拽共享状态走 drag 对象 */
 @Composable
-private fun BookCell3D(b: NovelInfo, sel: Boolean, hot: Boolean) {
-    val ink = Color(0xFF2A211A)
-    BwcCell { k ->
-        val dep = k * 0.048f
-        val wf = k - dep
-        val hf = wf / 0.72f
-        val sp = bookAccent(b.id)
-        val top1 = Color(0xFFFFFCF2)
-        val top2 = Color(0xFFEAE0C8)
-        val spFront = lerp(sp, Color.Black, 0.10f)
-        val spBack = lerp(sp, Color.Black, 0.42f)
-        Canvas(Modifier.fillMaxSize()) {
-            val x0 = 0f
-            val x1 = wf.toPx()
-            val y0 = dep.toPx()
-            val y1 = y0 + hf.toPx()
-            val ax = dep.toPx()
-            // 俯视图：封面顶边往后推 dep，平行四边形
-            val top = Path().apply {
-                moveTo(x0, y0); lineTo(x1, y0); lineTo(x1 + ax, 0f); lineTo(x0 + ax, 0f); close()
+private fun BookGridCell(
+    modifier: Modifier,
+    idx: Int,
+    rowIdx: Int,
+    colIdx: Int,
+    g: LibGroup?,
+    b: NovelInfo?,
+    drag: BookGridDrag,
+    lib: Map<String, LibBook>,
+    cols: Int,
+    dCol: Float,
+    dRow: Float,
+    cells: List<Pair<LibGroup?, NovelInfo?>>,
+    addIdx: Int,
+    editMode: Boolean,
+    isSel: Boolean,
+    onBookPos: (String, Float) -> Unit = { _, _ -> },
+    onTap: (NovelInfo) -> Unit,
+    onLong: (NovelInfo) -> Unit,
+    onSelectBook: (String) -> Unit,
+    onFolderTap: (LibGroup) -> Unit,
+    onFolderSelect: (String) -> Unit,
+    onMergeBook: (String, String) -> Unit,
+    onMoveIntoFolder: (String, String) -> Unit,
+    onAdd: () -> Unit
+) {
+    val key = g?.id ?: b?.id ?: ""
+    val isDrag = drag.dragging.value == idx
+    val isHot = drag.hot.value == idx && drag.dragging.value >= 0 && drag.dragging.value != idx
+    Column(
+        modifier
+            .onGloballyPositioned { cp ->
+                if (key.isNotBlank() && !isDrag) onBookPos(key, cp.boundsInWindow().top)
             }
-            drawPath(top, Brush.verticalGradient(listOf(top1, top2), startY = 0f, endY = y0))
-            // 俯视图上的纸页细线
-            val n = 4
-            for (i in 1..n) {
-                val t = i.toFloat() / (n + 1)
-                drawLine(Color(0x14000000), Offset(x0 + ax * t, y0 - y0 * t),
-                    Offset(x1 + ax * t, y0 - y0 * t), 0.8f)
+            .graphicsLayer {
+                if (isDrag) {
+                    translationX = drag.off.value.x
+                    translationY = drag.off.value.y
+                    scaleX = 0.94f; scaleY = 0.94f
+                }
             }
-            // 右视图：封面右边往后推 dep，平行四边形（书脊那一面）
-            val side = Path().apply {
-                moveTo(x1, y0); lineTo(x1, y1); lineTo(x1 + ax, y1 - ax); lineTo(x1 + ax, y0 - ax); close()
+            .zIndex(if (isDrag) 6f else 0f)
+            .pointerInput(key, editMode, cells.size) {
+                if (!editMode) return@pointerInput
+                detectDragGesturesAfterLongPress(
+                    onDragStart = {
+                        drag.dragging.value = idx
+                        drag.off.value = Offset.Zero
+                        drag.moved.value = 0f
+                        drag.hot.value = -1
+                        drag.longAt.value = nowMillis()
+                    },
+                    onDrag = { ch, d ->
+                        ch.consume()
+                        drag.off.value = drag.off.value + d
+                        drag.moved.value += kotlin.math.abs(d.x) + kotlin.math.abs(d.y)
+                        val nc = (colIdx + (drag.off.value.x / dCol).roundToInt()).coerceIn(0, cols - 1)
+                        val nr = (rowIdx + (drag.off.value.y / dRow).roundToInt()).coerceAtLeast(0)
+                        val t = nr * cols + nc
+                        drag.hot.value = if (t in cells.indices && t != idx) t else -1
+                    },
+                    onDragEnd = {
+                        val t = drag.hot.value
+                        drag.dragging.value = -1
+                        drag.hot.value = -1
+                        val src = b
+                        if (drag.moved.value >= 24f && src != null && t >= 0) {
+                            val dstG = cells[t].first
+                            val dstB = cells[t].second
+                            if (dstG != null) onMoveIntoFolder(src.id, dstG.id)
+                            else if (dstB != null) onMergeBook(src.id, dstB.id)
+                        }
+                        drag.off.value = Offset.Zero
+                        drag.moved.value = 0f
+                        drag.longAt.value = nowMillis()
+                    },
+                    onDragCancel = { drag.dragging.value = -1; drag.hot.value = -1; drag.off.value = Offset.Zero; drag.moved.value = 0f; drag.longAt.value = nowMillis() }
+                )
             }
-            drawPath(side, Brush.horizontalGradient(listOf(spFront, spBack), startX = x1, endX = x1 + ax))
-            // 三面共用的那三条棱
-            drawLine(lerp(top2, Color.Black, 0.25f), Offset(x0, y0), Offset(x1, y0), 0.8f)
-            drawLine(lerp(spFront, Color.White, 0.22f), Offset(x1, y0), Offset(x1, y1), 0.9f)
+            .combinedClickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = {
+                    if (g == null && b == null) {
+                        if (idx == addIdx) onAdd()
+                        return@combinedClickable
+                    }
+                    if (nowMillis() - drag.longAt.value < 400) Unit
+                    else if (editMode) { if (g != null) onFolderSelect(g.id) else b?.let { onSelectBook(it.id) } }
+                    else if (g != null) onFolderTap(g) else b?.let(onTap)
+                },
+                onLongClick = {
+                    if (editMode) Unit
+                    else {
+                        AppLog.i("shelf", "长按 ${b?.title ?: g?.name ?: ""} → 详情")
+                        if (b != null) onLong(b) else if (g != null) onFolderTap(g)
+                    }
+                }
+            )
+            .padding(2.dp)
+    ) {
+        if (g != null) {
+            Box(Modifier.fillMaxWidth().aspectRatio(0.75f)) {
+                FolderFace(g, lib.values.count { it.group == g.id }, isSel)
+            }
+            Spacer(Modifier.height(6.dp))
+            Text(g.name, fontSize = 12.sp, fontWeight = FontWeight.Medium,
+                color = Jin.inkSoft, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        } else if (b != null) {
+            Box(Modifier.fillMaxWidth().aspectRatio(0.75f)) {
+                BookCellFlat(b, isSel, isHot)
+                if (isSel) {
+                    Box(
+                        Modifier.matchParentSize()
+                            .background(Jin.ember.copy(alpha = 0.22f), RoundedCornerShape(12.dp))
+                    )
+                    Box(
+                        Modifier.matchParentSize()
+                            .border(2.5.dp, Jin.ember, RoundedCornerShape(12.dp))
+                    )
+                    Box(
+                        Modifier.align(Alignment.TopEnd).padding(1.dp)
+                            .size(27.dp).clip(CircleShape).background(Jin.ember),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            Icons.Default.Check, contentDescription = "已选",
+                            tint = Color.White, modifier = Modifier.size(15.dp)
+                        )
+                    }
+                }
+            }
+            Spacer(Modifier.height(6.dp))
+            Text(cleanTitle(b.title), fontSize = 12.sp, fontWeight = FontWeight.Medium,
+                color = Jin.ink, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        } else {
+            val isAdd = idx == addIdx
+            Box(Modifier.fillMaxWidth().aspectRatio(0.75f), contentAlignment = Alignment.Center) {
+                Box(
+                    Modifier.fillMaxSize().clip(RoundedCornerShape(12.dp))
+                        .border(1.dp, Jin.inkFaint.copy(alpha = if (isAdd) 0.5f else 0.22f), RoundedCornerShape(12.dp)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (isAdd) Icon(Icons.Default.Add, contentDescription = "添加",
+                        tint = Jin.inkFaint, modifier = Modifier.size(22.dp))
+                }
+            }
+            Spacer(Modifier.height(6.dp))
         }
-        // 正面：封面本体，压在正视图的矩形里。
-        // 书上一概不写字：书名统一放到下面那块木托上，封面保持干净
-        Box(Modifier.offset(x = 0.dp, y = dep).width(wf).height(hf).clip(RoundedCornerShape(1.dp))) {
+    }
+}
+
+/** 书架网格单本书封面：平面圆角封面卡，共享节点包最外层保证一镜到底不脱开 */
+@Composable
+private fun BookCellFlat(b: NovelInfo, sel: Boolean, hot: Boolean) {
+    Box(Modifier.fillMaxSize().sharedBookCover(b.id)) {
+        Box(Modifier.fillMaxSize()
+            .shadow(8.dp, RoundedCornerShape(12.dp), ambientColor = Jin.inkFaint, spotColor = Jin.inkFaint)
+            .clip(RoundedCornerShape(12.dp))) {
             NovelCoverFace(b)
-        }
-        // 封面右上角外面再压一道极细的角线，让三面在同一个顶点上收住
-        Canvas(Modifier.fillMaxSize()) {
-            val x1 = wf.toPx()
-            val y0 = dep.toPx()
-            drawLine(Color(0x33000000), Offset(x1, y0), Offset(x1, y0 + hf.toPx()), 0.6f)
         }
         if (sel || hot) {
             Box(
-                Modifier.offset(x = 0.dp, y = dep).width(wf).height(hf).background(
+                Modifier.matchParentSize().background(
                     if (hot) Jin.ember.copy(alpha = 0.30f) else Jin.ink.copy(alpha = 0.14f),
-                    RoundedCornerShape(2.dp)
+                    RoundedCornerShape(12.dp)
                 )
             )
-            // 选中标记只在右上角那一个圆勾上打；封面左上角不再另画一道 ✓（会跟圆勾凑成两个）
         }
-    }
-}
-
-/** 格子尺寸拿 px 再换算成 dp，画三视图要用实际宽度算纵深 */
-@Composable
-private fun BwcCell(content: @Composable BoxScope.(dpK: androidx.compose.ui.unit.Dp) -> Unit) {
-    BoxWithConstraints(Modifier.fillMaxSize()) {
-        content(minOf(maxWidth, maxHeight * 0.66f))
     }
 }
 
@@ -3742,22 +4000,9 @@ private fun frostTexture(w: Int, h: Int): ImageBitmap {
 /** 文件夹的那一格：一个带书角的纸文件夹，里侧摞两本小封面 */
 @Composable
 private fun FolderFace(g: LibGroup, count: Int, sel: Boolean = false) {
-    // 跟书用同一套三视图几何：正视图就是书封那块矩形。
-    // 以前是独立写的 aspectRatio(0.72) + top padding，比书高出一截，
-    // 底边会穿到磨砂玻璃与木托下面去，看着像被拦腰切断。现在贴在同一块矩形里。
-    BwcCell { k ->
-        val dep = k * 0.048f
-        val wf = k - dep
-        val hf = wf / 0.72f
-        Box(Modifier.offset(x = 0.dp, y = dep).width(wf).height(hf)) {
-            Box(Modifier.fillMaxSize().background(Color(0xFFF1E6D2), RoundedCornerShape(3.dp))
-                .border(1.dp, Jin.hairline, RoundedCornerShape(3.dp)))
-            // 文件夹的凸起书角：贴着卡面上沿，宽度按卡面比例，不再写死 38dp
-            Box(
-                Modifier.width(wf * 0.44f).height(dep * 1.5f)
-                    .offset(x = wf * 0.10f, y = -(dep * 0.95f))
-                    .background(Color(0xFFE8D9BF), RoundedCornerShape(topStart = 3.dp, topEnd = 3.dp))
-            )
+    Box(Modifier.fillMaxSize()) {
+            Box(Modifier.fillMaxSize().background(Color(0xFFF1E6D2), RoundedCornerShape(12.dp))
+                .border(1.dp, Jin.hairline, RoundedCornerShape(12.dp)))
             Column(
                 Modifier.fillMaxSize().padding(horizontal = 3.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -3779,7 +4024,7 @@ private fun FolderFace(g: LibGroup, count: Int, sel: Boolean = false) {
             }
             // 选中态跟书一样：描边 + 右上角圆形勾
             if (sel) {
-                Box(Modifier.matchParentSize().border(2.5.dp, Jin.ember, RoundedCornerShape(3.dp)))
+                Box(Modifier.matchParentSize().border(2.5.dp, Jin.ember, RoundedCornerShape(12.dp)))
                 Box(
                     Modifier.align(Alignment.TopEnd).padding(1.dp)
                         .size(27.dp).clip(CircleShape).background(Jin.ember),
@@ -3791,7 +4036,6 @@ private fun FolderFace(g: LibGroup, count: Int, sel: Boolean = false) {
             }
         }
     }
-}
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -3803,6 +4047,7 @@ private fun BookRows(
     editMode: Boolean,
     selBooks: Set<String>,
     selGroups: Set<String>,
+    onBookPos: (String, Float) -> Unit = { _, _ -> },
     onTap: (NovelInfo) -> Unit,
     onLong: (NovelInfo) -> Unit,
     onSelectBook: (String) -> Unit,
@@ -3816,6 +4061,7 @@ private fun BookRows(
             val on = g.id in selGroups
             Row(
                 Modifier.fillMaxWidth()
+                    .onGloballyPositioned { cp -> onBookPos(g.id, cp.boundsInWindow().top) }
                     .combinedClickable(
                         onClick = { if (editMode) onFolderSelect(g.id) else onFolderTap(g) },
                         onLongClick = { onFolderTap(g) }
@@ -3854,25 +4100,32 @@ private fun BookRows(
             val on = n.id in selBooks
             Row(
                 Modifier.fillMaxWidth()
-                    .background(if (on) Jin.ember.copy(alpha = 0.10f) else Color.Transparent)
+                    .onGloballyPositioned { cp -> onBookPos(n.id, cp.boundsInWindow().top) }
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(if (on) Jin.emberSoft else Jin.card)
+                    .border(1.dp, Jin.hairline, RoundedCornerShape(16.dp))
                     .combinedClickable(
                         onClick = { if (editMode) onSelectBook(n.id) else onTap(n) },
                         onLongClick = { onLong(n) }
                     )
-                    .padding(vertical = 11.dp, horizontal = 6.dp),
+                    .padding(12.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                NovelCover(n, Modifier.width(46.dp).height(62.dp), 10.sp)
+                Box(Modifier.width(60.dp).height(80.dp).sharedBookCover(n.id)) {
+                    NovelCover(n, Modifier.fillMaxSize(), 10.sp)
+                }
                 Spacer(Modifier.width(14.dp))
                 Column(Modifier.weight(1f)) {
-                    Text(cleanTitle(lib[n.id]?.title ?: n.title), fontFamily = FontFamily.Serif, fontSize = 17.sp,
-                        color = if (on) Jin.ember else Jin.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Spacer(Modifier.height(4.dp))
+                    Text(cleanTitle(lib[n.id]?.title ?: n.title), fontSize = 16.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (on) Jin.ember else Jin.ink,
+                        maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Spacer(Modifier.height(3.dp))
                     val author = lib[n.id]?.author.orEmpty()
                     Text(
                         if (author.isNotBlank()) author + " · ${n.chapterCount} 章" else "${n.chapterCount} 章 · " +
                             if (n.kind != "txt") n.kind.uppercase() else "连载中",
-                        fontSize = 11.sp, color = Jin.inkFaint
+                        fontSize = 11.sp, color = Jin.inkFaint, maxLines = 1, overflow = TextOverflow.Ellipsis
                     )
                 }
                 if (editMode) {
@@ -3885,11 +4138,9 @@ private fun BookRows(
                         if (on) Icon(Icons.Default.Check, contentDescription = "已选",
                             tint = Color.White, modifier = Modifier.size(15.dp))
                     }
-                } else {
-                    Text("›", fontSize = 18.sp, color = Jin.inkFaint)
                 }
             }
-            DividerLine()
+            Spacer(Modifier.height(10.dp))
         }
         // 末尾「＋」空格：点它导入新书
         Row(
@@ -3956,8 +4207,8 @@ fun BookCover(title: String, modifier: Modifier = Modifier, fs: androidx.compose
     val lines = title.take(4).chunked(2)
     Box(
         modifier
-            .background(Color(0xFFFAF0DC), RoundedCornerShape(4.dp))
-            .border(1.dp, Jin.hairline, RoundedCornerShape(4.dp))
+            .background(Color(0xFFFAF0DC), RoundedCornerShape(0.dp))
+            .border(1.dp, Jin.hairline, RoundedCornerShape(0.dp))
     ) {
         Box(Modifier.fillMaxHeight().width(7.dp).background(spine))
         Column(
@@ -3982,9 +4233,14 @@ fun ChaptersPage(
     onOpen: (Int) -> Unit
 ) {
     val bookTitle = Library.book(novel)?.title ?: cleanTitle(novel)
-    Column(Modifier.fillMaxSize().background(Jin.paper)) {
-        TopBar(title = bookTitle, subtitle = "${chapters.size} 章 · 共 ${fmtChars(chapters.sumOf { it.chars }.toLong())}", onBack = onBack)
-        LazyColumn(Modifier.fillMaxSize().padding(horizontal = if (isDesktop) 40.dp else 16.dp)) {
+    val backdrop = rememberPageBackdrop()
+    Box(Modifier.fillMaxSize().background(Jin.paper)) {
+        LazyColumn(
+            Modifier.fillMaxSize().pageBackdropRecord(backdrop)
+                .padding(top = 56.dp)
+                .padding(horizontal = if (isDesktop) 40.dp else 16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
             var lastVolume = ""
             items(chapters) { c ->
                 if (c.volume != lastVolume) {
@@ -3992,36 +4248,24 @@ fun ChaptersPage(
                     Text(c.volume, fontSize = 12.sp, color = Jin.inkFaint,
                         modifier = Modifier.padding(start = 2.dp, top = 14.dp, bottom = 6.dp))
                 }
-                Row(
-                    Modifier.fillMaxWidth()
-                        .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
-                            onOpen(c.index)
-                        }
-                        .padding(horizontal = 4.dp, vertical = 13.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text(c.title, fontSize = 15.sp, color = Jin.ink,
-                            maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Spacer(Modifier.height(4.dp))
-                        Text("${c.chars} 字 · ${c.updatedAt}", fontSize = 12.sp, color = Jin.inkSoft)
-                    }
-                    Spacer(Modifier.width(4.dp))
-                    Icon(Icons.Default.KeyboardArrowRight, contentDescription = null,
-                        tint = Jin.inkSoft, modifier = Modifier.size(20.dp))
-                }
-                MdDividerLine()
+                MdItem(
+                    title = c.title,
+                    desc = "${c.chars} 字 · ${c.updatedAt}",
+                    onClick = { onOpen(c.index) }
+                )
             }
         }
+        TopBar(title = bookTitle, subtitle = "${chapters.size} 章 · 共 ${fmtChars(chapters.sumOf { it.chars }.toLong())}", onBack = onBack, backdrop = backdrop)
     }
 }
 
 @Composable
-fun TopBar(title: String, subtitle: String = "", onBack: () -> Unit, actions: @Composable RowScope.() -> Unit = {}) {
+internal fun TopBar(title: String, subtitle: String = "", onBack: () -> Unit, backdrop: PageBackdrop? = null, actions: @Composable RowScope.() -> Unit = {}) {
     MdTopBar(
         title = title,
         subtitle = subtitle.ifEmpty { null },
         onBack = onBack,
+        backdrop = backdrop,
         actions = {
             // MdTopBar 的 actions 是无作用域，这里把 RowScope 作用域交回去
             Row { actions() }
@@ -4052,14 +4296,15 @@ fun StatsPage(
             .maxByOrNull { Library.progress(it.id)?.updatedAt ?: 0L }
     val prog = reading?.let { Library.progress(it.id) }
 
+    val scroll = rememberScrollState()
     Column(
         Modifier.fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = if (isDesktop) 44.dp else 20.dp)
-            .padding(top = if (isDesktop) 36.dp else 14.dp, bottom = if (isDesktop) 24.dp else 104.dp)
+            .verticalScroll(scroll)
+            .padding(horizontal = if (isDesktop) 44.dp else 16.dp)
+            .padding(top = if (isDesktop) 36.dp else 0.dp, bottom = if (isDesktop) 24.dp else 116.dp)
     ) {
-        Text("统计", fontFamily = FontFamily.Serif, fontSize = 30.sp, fontWeight = FontWeight.SemiBold, color = Jin.ink)
-        Spacer(Modifier.height(18.dp))
+        MdFlexTopBar("统计", scroll.value.toFloat())
+        Spacer(Modifier.height(14.dp))
 
         MdCard {
             Row(Modifier.fillMaxWidth()) {
@@ -4074,7 +4319,7 @@ fun StatsPage(
                 StatCell(fmtChars(cumulative), "累计字数", Modifier.weight(1f))
             }
         }
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(14.dp))
 
         // 热力图：最近 12 周，一列一周，一行一天
         MdCard {
@@ -4085,7 +4330,7 @@ fun StatsPage(
             Spacer(Modifier.height(12.dp))
             HeatGrid(days)
         }
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(14.dp))
 
         // 当前阅读
         MdCard {
@@ -4119,7 +4364,7 @@ fun StatsPage(
                 }
             }
         }
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(14.dp))
 
         // 当前听书：阅读页点耳机开始念，这里就跟着变成「正在念什么」
         MdCard {
@@ -4209,6 +4454,11 @@ private fun HeatGrid(days: Map<String, Long>) {
     }
 }
 
+/** 我的页内部导航路由：子规则页按栈推进，返回逐层 pop，避免三级页一口气退回我的主页 */
+private sealed interface MineRoute {
+    data class Sub(val sub: MineSub) : MineRoute
+}
+
 @Composable
 fun MinePage(
     novel: String?,
@@ -4219,11 +4469,12 @@ fun MinePage(
     onScanFolder: () -> Unit = {},
     onOpenChapter: (String, Int) -> Unit = { _, _ -> }
 ) {
-    var sub by remember { mutableStateOf<MineSub?>(null) }
-    var settingsOpen by remember { mutableStateOf(false) }
-    LaunchedEffect(sub, settingsOpen) {
-        AppLog.i("mine", if (sub != null || settingsOpen) "进二级页 → dock 收起" else "回我的 → dock 复位")
-        Chrome.hideDock = sub != null || settingsOpen
+    var stack by remember { mutableStateOf<List<MineRoute>>(emptyList()) }
+    val popMine = { stack = stack.dropLast(1) }
+    val pushMine = { r: MineRoute -> stack = stack + r }
+    LaunchedEffect(stack) {
+        AppLog.i("mine", if (stack.isNotEmpty()) "进二级页栈深 ${stack.size} → dock 收起" else "回我的 → dock 复位")
+        Chrome.hideDock = stack.isNotEmpty()
     }
 
     Box(Modifier.fillMaxSize()) {
@@ -4236,27 +4487,19 @@ fun MinePage(
             Modifier.fillMaxSize()
                 .verticalScroll(scroll)
                 .padding(horizontal = if (isDesktop) 44.dp else 16.dp)
-                .padding(bottom = if (isDesktop) 24.dp else 120.dp)
+                .padding(bottom = if (isDesktop) 24.dp else 116.dp)
         ) {
             MdFlexTopBar("我的", scroll.value.toFloat())
 
             // 一、常用功能
             MdSection("常用功能") {
                 MdItem(
-                    "设置",
-                    desc = "外观主题、阅读习惯、隐私与应用锁",
-                    icon = Icons.Outlined.Settings
-                ) {
-                    AppLog.i("mine", "设置 → 设置页")
-                    settingsOpen = true
-                }
-                MdItem(
                     "书签",
                     desc = "查看收藏的全部书签与批注",
                     icon = Icons.Outlined.Bookmark
                 ) {
                     AppLog.i("mine", "书签 → 全部书签")
-                    sub = MineSub.BOOKMARKS
+                    stack = listOf(MineRoute.Sub(MineSub.BOOKMARKS))
                 }
                 MdItem(
                     "阅读记录",
@@ -4264,11 +4507,39 @@ fun MinePage(
                     icon = Icons.Outlined.History
                 ) {
                     AppLog.i("mine", "阅读记录 → 历史与时长")
-                    sub = MineSub.HISTORY
+                    stack = listOf(MineRoute.Sub(MineSub.HISTORY))
                 }
             }
 
-            // 二、规则
+            // 二、外观与阅读
+            MdSection("外观与阅读") {
+                MdItem(
+                    "主题",
+                    desc = "模式、主题色、纸色与卡片样式",
+                    icon = Icons.Outlined.Palette
+                ) {
+                    AppLog.i("mine", "主题 → 外观页")
+                    stack = listOf(MineRoute.Sub(MineSub.THEME))
+                }
+                MdItem(
+                    "阅读界面",
+                    desc = "翻页方式、排版、边距与点击区域",
+                    icon = Icons.Outlined.Description
+                ) {
+                    AppLog.i("mine", "阅读界面 → 阅读设置")
+                    stack = listOf(MineRoute.Sub(MineSub.READCFG))
+                }
+                MdItem(
+                    "朗读",
+                    desc = "引擎、音色、语速与定时",
+                    icon = Icons.Outlined.Headphones
+                ) {
+                    AppLog.i("mine", "朗读 → 听书设置")
+                    stack = listOf(MineRoute.Sub(MineSub.LISTEN))
+                }
+            }
+
+            // 三、规则
             MdSection("规则") {
                 MdItem(
                     "替换净化",
@@ -4276,51 +4547,59 @@ fun MinePage(
                     icon = Icons.Outlined.FindReplace
                 ) {
                     AppLog.i("mine", "替换净化 → 规则列表")
-                    sub = MineSub.REPLACE
+                    stack = listOf(MineRoute.Sub(MineSub.REPLACE))
                 }
                 MdItem(
-                    "TXT 目录规则",
-                    desc = "本地 TXT 文件自动识别章节目录",
+                    "目录规则",
+                    desc = "识别章节标题的规则，导入时自动切目录",
                     icon = Icons.Outlined.MenuBook
                 ) {
-                    AppLog.i("mine", "TXT 目录规则 → 正则列表")
-                    sub = MineSub.TOC
+                    AppLog.i("mine", "目录规则 → 正则列表")
+                    stack = listOf(MineRoute.Sub(MineSub.TOC))
                 }
                 MdItem(
-                    "字典规则",
-                    desc = "阅读时长按查词词典配置",
-                    icon = Icons.Outlined.Description
-                ) {
-                    AppLog.i("mine", "字典规则 → 词表")
-                    sub = MineSub.DICT
-                }
-                MdItem(
-                    "标签规则",
-                    desc = "自定义正文划线与高亮标签颜色",
+                    "重点划线",
+                    desc = "正文长按可打的划线颜色",
                     icon = Icons.Outlined.Palette
                 ) {
-                    AppLog.i("mine", "标签规则 → 标签列表")
-                    sub = MineSub.TAGS
+                    AppLog.i("mine", "重点划线 → 划线标签列表")
+                    stack = listOf(MineRoute.Sub(MineSub.TAGS))
+                }
+                MdItem(
+                    "字典",
+                    desc = "本地词库与个人词条，长按正文查词",
+                    icon = Icons.Outlined.Description
+                ) {
+                    AppLog.i("mine", "字典 → 词典目录")
+                    stack = listOf(MineRoute.Sub(MineSub.DICT))
                 }
             }
 
-            // 三、传书与存储
-            MdSection("传书与存储") {
+            // 四、安全与信息
+            MdSection("安全与信息") {
+                MdItem(
+                    "安全锁",
+                    desc = if (Lock.hasCode()) "已开启 · 冷启动要输四位密码" else "没开 · 冷启动先过这一关",
+                    icon = Icons.Outlined.Lock
+                ) {
+                    AppLog.i("mine", "安全锁 → 应用锁")
+                    stack = listOf(MineRoute.Sub(MineSub.LOCK))
+                }
+                MdItem(
+                    "运行日志",
+                    desc = "最近的操作与诊断记录",
+                    icon = Icons.Outlined.Info
+                ) {
+                    AppLog.i("mine", "日志 → 运行日志")
+                    stack = listOf(MineRoute.Sub(MineSub.LOG))
+                }
                 MdItem(
                     "储存管理",
                     desc = "书籍、缓存、封面与字体各占多少空间",
                     icon = Icons.Outlined.Download
                 ) {
                     AppLog.i("mine", "储存管理 → 储存页")
-                    sub = MineSub.CACHE
-                }
-                MdItem(
-                    "文件管理",
-                    desc = "浏览和导入本地电子书文件",
-                    icon = Icons.Outlined.Folder
-                ) {
-                    AppLog.i("mine", "文件管理 → 目录扫描")
-                    onScanFolder()
+                    stack = listOf(MineRoute.Sub(MineSub.CACHE))
                 }
                 MdItem(
                     "备份与恢复",
@@ -4328,19 +4607,15 @@ fun MinePage(
                     icon = Icons.Outlined.History
                 ) {
                     AppLog.i("mine", "备份与恢复 → 备份页")
-                    sub = MineSub.BACKUP
+                    stack = listOf(MineRoute.Sub(MineSub.BACKUP))
                 }
-            }
-
-            // 四、应用信息
-            MdSection("应用信息") {
                 MdItem(
                     "关于",
                     desc = "版本号与项目说明",
                     icon = Icons.Outlined.Info
                 ) {
                     AppLog.i("mine", "关于 → 关于页")
-                    sub = MineSub.ABOUT
+                    stack = listOf(MineRoute.Sub(MineSub.ABOUT))
                 }
                 MdItem(
                     "退出",
@@ -4354,33 +4629,15 @@ fun MinePage(
         }
         }
 
-        if (settingsOpen) {
-            SettingsPage(
-                onBack = { settingsOpen = false },
-                onAppearance = { settingsOpen = false; sub = MineSub.THEME },
-                onDock = { settingsOpen = false; sub = MineSub.DOCK },
-                onReading = { settingsOpen = false; sub = MineSub.READCFG },
-                onListen = { settingsOpen = false; sub = MineSub.LISTEN },
-                onFolders = { settingsOpen = false; onScanFolder() },
-                onCache = { settingsOpen = false; sub = MineSub.CACHE },
-                onBackup = { settingsOpen = false; sub = MineSub.BACKUP },
-                onLog = { settingsOpen = false; sub = MineSub.LOG },
-                onLock = { settingsOpen = false; sub = MineSub.LOCK },
-                onPrivate = { settingsOpen = false; sub = if (Lock.hasCode()) MineSub.PRIVATE else MineSub.LOCK },
-                onAbout = { settingsOpen = false; sub = MineSub.ABOUT }
-            )
-        }
-
-        sub?.let { s ->
-            MineSubPage(
-                sub = s, novel = novel, chapters = chapters,
-                onBack = { sub = null },
-                onSub = { sub = it },
-                onOpenPrivate = { id ->
-                    onOpenChapter(id, Library.progress(id)?.chapter ?: 0)
-                },
-                onOpenAt = { id, ch -> onOpenChapter(id, ch) }
-            )
+        stack.lastOrNull()?.let { top ->
+            when (top) {
+                is MineRoute.Sub -> MineSubPage(
+                    sub = top.sub, novel = novel, chapters = chapters,
+                    onBack = popMine,
+                    onSub = { s -> if (s == null) popMine() else pushMine(MineRoute.Sub(s)) },
+                    onOpenAt = { id, ch -> onOpenChapter(id, ch) }
+                )
+            }
         }
     }
 }
@@ -4393,20 +4650,18 @@ private fun RowLabel(text: String) {
 private enum class MineSub(val title: String, val hint: String) {
     BOOKMARKS("书签", "书里夹过的每一处，点一条直接回到那一章"),
     HISTORY("阅读记录", "最近在读、读到哪、这周花了多少时间"),
-    REPLACE("替换净化", "正则替换正文里的广告语、乱码与错别字"),
-    TOC("TXT 目录规则", "自己写规则认章节，导入时自动切目录"),
-    DICT("字典规则", "自建词表，阅读时长按这个词表查"),
-    TAGS("标签规则", "划线用哪几种颜色，先在这里定"),
+    REPLACE("替换净化", "净化正文广告语、乱码与错别字；阅读时长按选中文字即可添加"),
+    TOC("目录规则", "自己写规则认章节，导入时自动切目录"),
+    DICT("字典", "在线词典与离线词库链接，本地词条在这里查"),
+    TAGS("重点划线", "正文长按可打的划线颜色"),
     THEME("外观", "主题模式、主题色、纸色与卡片样式"),
     READCFG("阅读界面", "屏幕、翻页控制、震动与目录切分"),
-    DOCK("底部导航条", "阅读 · 音乐 · 我的"),
     LISTEN("听书（TTS）", "语速、音调与音色"),
-    ABOUT("关于", "烬读天下"),
+    ABOUT("关于", "悦听"),
     CACHE("储存管理", "书籍文件、章节缓存、封面与字体各自占多少"),
     BACKUP("备份与恢复", "书库 · 分组 · 书签 · 进度 · 设置"),
     LOG("运行日志", "最近的操作与诊断记录"),
-    LOCK("应用锁", "冷启动四位密码 · 私密书架的门"),
-    PRIVATE("私密书架", "只有解锁后看得见的书")
+    LOCK("安全锁", "冷启动四位数字密码")
 }
 
 /** 我的页的二级页：左缘往右滑（或点左上「‹」）退回「我的」 */
@@ -4417,10 +4672,10 @@ private fun MineSubPage(
     chapters: List<ChapterInfo>,
     onBack: () -> Unit,
     onSub: (MineSub?) -> Unit = {},
-    onOpenPrivate: (String) -> Unit = {},
     onOpenAt: (String, Int) -> Unit = { _, _ -> },
 ) {
     var sw by remember(sub) { mutableStateOf(0f) }
+    val backdrop = rememberPageBackdrop()
     // 系统返回（含手势导航的左缘右滑）先只负责关这一层子页，
     // 别再冒泡到 AppRoot 那边把「我的」整页踢回首页书架
     PlatformBackHandler(enabled = true) {
@@ -4459,23 +4714,18 @@ private fun MineSubPage(
                 }
             }
     ) {
+        val scroll = rememberScrollState()
         Column(
-            Modifier.fillMaxSize()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = if (isDesktop) 44.dp else 20.dp)
-                .padding(top = if (isDesktop) 30.dp else 56.dp, bottom = 96.dp)
+            Modifier.fillMaxSize().pageBackdropRecord(backdrop)
+                .verticalScroll(scroll)
+                .padding(horizontal = if (isDesktop) 44.dp else 16.dp)
+                .padding(top = if (isDesktop) 30.dp else 48.dp, bottom = 96.dp)
         ) {
-            // 应用锁 / 私密书架这两个子页自己带 MdTopBar，外层不再叠一道，避免顶栏画两遍
+            // 应用锁子页自己带 MdTopBar，外层不再叠一道，避免顶栏画两遍
             when (sub) {
-                MineSub.LOCK, MineSub.PRIVATE -> when (sub) {
-                    MineSub.LOCK -> LockSetupPage(onBack = { onSub(null) })
-                    MineSub.PRIVATE -> PrivateShelfPage(
-                        onBack = { onSub(null) },
-                        onOpen = { id -> onSub(null); onOpenPrivate(id) }
-                    )
-                    else -> Unit
-                }
+                MineSub.LOCK -> LockSetupPage(onBack = { onSub(null) })
                 else -> {
+                    MdSubHero(title = sub.title, subtitle = sub.hint, scrollPx = scroll.value.toFloat())
                     when (sub) {
                         MineSub.BOOKMARKS -> MineBookmarksBody(onOpen = { id, ch -> onSub(null); onOpenAt(id, ch) })
                         MineSub.HISTORY -> MineHistoryBody()
@@ -4483,9 +4733,8 @@ private fun MineSubPage(
                         MineSub.TOC -> MineTocBody()
                         MineSub.DICT -> MineDictBody()
                         MineSub.TAGS -> MineTagsBody()
-                        MineSub.THEME -> ThemeBody(onOpenDock = { onSub(MineSub.DOCK) })
+                        MineSub.THEME -> ThemeBody()
                         MineSub.READCFG -> ReadInterfaceBody()
-                        MineSub.DOCK -> MineDockBody()
                         MineSub.LISTEN -> MineListenBody()
                         MineSub.ABOUT -> MineAboutBody()
                         MineSub.CACHE -> MineCacheBody()
@@ -4496,10 +4745,13 @@ private fun MineSubPage(
                 }
             }
         }
-        // 前景层：子页顶栏固定在顶部、不随内容滚动（应用锁/私密书架自带顶栏，这里不重复画）
+        // 前景层：子页顶栏固定在顶部、不随内容滚动（应用锁自带顶栏，这里不重复画）
         when (sub) {
-            MineSub.LOCK, MineSub.PRIVATE -> Unit
-            else -> MdTopBar(title = sub.title, subtitle = sub.hint, onBack = onBack)
+            MineSub.LOCK -> Unit
+            else -> MdTopBar(
+                title = sub.title, subtitle = sub.hint, onBack = onBack, backdrop = backdrop,
+                collapse = true, scrollPx = scroll.value.toFloat()
+            )
         }
     }
 }
@@ -4550,7 +4802,7 @@ private fun MineStatsBody(novel: String?, chapters: List<ChapterInfo>) {
                     Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("${row.first.monthNumber} 月 ${row.first.dayOfMonth} 日", fontSize = 13.sp,
+                    Text("${row.first.month.ordinal + 1} 月 ${row.first.day} 日", fontSize = 13.sp,
                         color = Jin.ink, modifier = Modifier.weight(1f))
                     Text(if (row.second > 0) fmtDuration(row.second) else "—", fontSize = 12.sp,
                         color = if (row.second > 0) Jin.ember else Jin.inkFaint)
@@ -4643,8 +4895,8 @@ private fun MineVolumesBody(chapters: List<ChapterInfo>) {
 
 @Composable
 private fun MineListenBody() {
-    // 听书设置原样复用阅读页那块面板，只是不带背后的暗雾
-    TtsSettingsSheet(paper = Jin.paper, ink = Jin.ink, accent = Jin.ember, scrim = false) {}
+    // 听书设置直接挂纯内容块，外层 MinePage 已是标准二级页（滚动列 + 顶栏），不再套弹窗卡片
+    TtsSettingsContent(ink = Jin.ink, accent = Jin.ember) {}
 }
 
 @Composable
@@ -4655,7 +4907,7 @@ private fun MineAboutBody() {
     var showLicense by remember { mutableStateOf(false) }
 
     MdCard {
-        Text("烬读天下", fontSize = 24.sp, fontWeight = FontWeight.Medium, color = Jin.ink)
+        Text("悦听", fontSize = 24.sp, fontWeight = FontWeight.Medium, color = Jin.ink)
         Spacer(Modifier.height(6.dp))
         Text("版本 $version · 本地书库", fontSize = 12.sp, color = Jin.inkSoft)
         Spacer(Modifier.height(14.dp))
@@ -4788,7 +5040,7 @@ internal fun accentName(key: String): String =
     accentChoices.firstOrNull { it.first == key }?.second ?: "朱红"
 
 @Composable
-private fun MineDockBody() {
+internal fun MineDockBody() {
     // 照参考项目外观页「底部导航」那几项：显示导航栏 / 悬浮底栏 / 液态玻璃 / 模糊强度 / 顶栏不透明度。
     // 默认是「一条」通栏，悬浮胶囊才按项数算宽度
     var showDock by remember { mutableStateOf(Prefs.get("navDockShow", "true").toBoolean()) }
@@ -4830,25 +5082,25 @@ private fun MineDockBody() {
                 }
                 DividerLine()
             }
-            MdSwitchItem("显示导航栏", showDock, desc = "仍可滑动切换页面") { v ->
+            MdSwitchItem("显示导航栏", showDock, desc = "仍可滑动切换页面", icon = Icons.Outlined.Dock) { v ->
                 showDock = v
                 Prefs.put("navDockShow", v.toString())
                 AppLog.i("dock", "显示导航栏 = $v")
                 SettingsBus.bump()
             }
-            MdSwitchItem("可滑动切页", swipeDock, desc = "在底栏上左右滑一下就能翻到下一页") { v ->
+            MdSwitchItem("可滑动切页", swipeDock, desc = "在底栏上左右滑一下就能翻到下一页", icon = Icons.Outlined.SwapHoriz) { v ->
                 swipeDock = v
                 Prefs.put("navSwipe", v.toString())
                 AppLog.i("dock", "可滑动切页 = $v")
                 SettingsBus.bump()
             }
-            MdSwitchItem("悬浮底栏", floatDock, desc = "底部导航栏使用悬浮胶囊样式") { v ->
+            MdSwitchItem("悬浮底栏", floatDock, desc = "底部导航栏使用悬浮胶囊样式", icon = Icons.Outlined.Dashboard) { v ->
                 floatDock = v
                 Prefs.put("navDockFloat", v.toString())
                 AppLog.i("dock", "悬浮底栏 = $v")
                 SettingsBus.bump()
             }
-            MdSwitchItem("液态玻璃效果", glass, desc = "为悬浮底栏铺一层纸底 + 顶部高光 + 细边") { v ->
+            MdSwitchItem("液态玻璃效果", glass, desc = "为悬浮底栏铺一层纸底 + 顶部高光 + 细边", icon = Icons.Outlined.BlurOn) { v ->
                 glass = v
                 Prefs.put("navGlass", v.toString())
                 AppLog.i("dock", "液态玻璃 = $v")
@@ -4856,7 +5108,7 @@ private fun MineDockBody() {
             }
             MdSliderItem(
                 "底栏模糊强度", blur, 0f..100f, "${blur.toInt()}", "",
-                desc = "控制液态玻璃的扭曲程度"
+                desc = "控制液态玻璃的扭曲程度", icon = Icons.Outlined.Tune
             ) {
                 blur = it
                 Prefs.put("navBlur", it.toInt().toString())
@@ -4864,7 +5116,7 @@ private fun MineDockBody() {
             }
             MdSliderItem(
                 "底栏模糊半径", radius, 0f..40f, "${radius.toInt()}", "dp",
-                desc = "模糊半径越大，系统运行越卡顿"
+                desc = "模糊半径越大，系统运行越卡顿", icon = Icons.Outlined.BlurCircular
             ) {
                 radius = it
                 Prefs.put("navRadius", it.toInt().toString())
@@ -4872,7 +5124,7 @@ private fun MineDockBody() {
             }
             MdSliderItem(
                 "顶栏不透明度", topAlpha, 45f..100f, "${topAlpha.toInt()}", "%",
-                desc = "阅读页与二级页顶栏那层纸的浓淡，45% 起"
+                desc = "阅读页与二级页顶栏那层纸的浓淡，45% 起", icon = Icons.Outlined.Opacity
             ) {
                 topAlpha = it
                 Prefs.put("menuAlpha", it.toInt().toString())
@@ -4880,7 +5132,7 @@ private fun MineDockBody() {
             }
             MdSliderItem(
                 "底栏不透明度", barAlpha, 20f..100f, "${barAlpha.toInt()}", "%",
-                desc = "底栏纸色底的浓淡，越低越透"
+                desc = "底栏纸色底的浓淡，越低越透", icon = Icons.Outlined.Visibility
             ) {
                 barAlpha = it
                 Prefs.put("navBarAlpha", it.toInt().toString())
@@ -5148,7 +5400,7 @@ private fun MineThemeBody() {
                     setReaderHideStatus(v)
                     AppLog.i("theme", "深色状态栏 = $v")
                 },
-                modifier = Modifier.scale(0.8f)
+                modifier = Modifier.scale(0.8f), colors = appSwitchColors()
             )
         }
     }
@@ -5176,7 +5428,7 @@ private fun MineThemeBody() {
                 val s = loadSettings().copy(fontFamily = if (v) "user" else "serif")
                 saveSettings(s)
                 AppLog.i("font", "自定义字体开关 = $v")
-            }, modifier = Modifier.scale(0.8f))
+            }, modifier = Modifier.scale(0.8f), colors = appSwitchColors())
         }
         Spacer(Modifier.height(10.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -5411,7 +5663,7 @@ private fun MineCacheBody() {
     MdSection(title = "清理") {
         // 这几行点一下就直接清，不是跳二级页，所以都不带右箭头
         MdItem(title = "清页位图缓存", desc = "翻页会重新渲染", value = "${PageBitmaps.count()} 张", chevron = false) {
-            PageBitmaps.clear(); tick++
+            PageBitmaps.clear(); PageImages.clear(); tick++
         }
         MdItem(title = "清章节 · 正文缓存", desc = "下次打开重读文件", value = "${Library.chapterCacheCount()} 章", chevron = false) {
             Library.clearMemoryCache(); tick++
@@ -5423,7 +5675,7 @@ private fun MineCacheBody() {
             AppLog.clear(); tick++
         }
         MdItem(title = "全部清理", desc = "上面四项一起清，书籍文件不动", value = "清 ${PageBitmaps.count() + Covers.map.size + AppLog.lines().size} 项", chevron = false) {
-            PageBitmaps.clear(); Library.clearMemoryCache(); Covers.clearAll(); AppLog.clear()
+            PageBitmaps.clear(); PageImages.clear(); Library.clearMemoryCache(); Covers.clearAll(); AppLog.clear()
             AppLog.i("cache", "全部缓存已清理")
             tick++
         }
@@ -5480,7 +5732,7 @@ private fun MineBackupBody() {
                     busy = true
                     msg = "请选择保存位置…"
                     val text = Backup.dump()
-                    saveTextFile("烬读天下备份-$stamp.json", text) { ok ->
+                    saveTextFile("悦听备份-$stamp.json", text) { ok ->
                         busy = false
                         msg = if (ok) "备份已保存（${text.length / 1024} KB）" else "没有保存：已取消或写入失败"
                     }
@@ -5500,7 +5752,7 @@ private fun MineBackupBody() {
 private fun backupStamp(): String {
     val now = Clock.System.now().toLocalDateTime(TimeZone.currentSystemDefault())
     fun two(n: Int) = if (n < 10) "0$n" else "$n"
-    return "${now.year}-${two(now.monthNumber)}-${two(now.dayOfMonth)}-${two(now.hour)}${two(now.minute)}"
+    return "${now.year}-${two(now.month.ordinal + 1)}-${two(now.day)}-${two(now.hour)}${two(now.minute)}"
 }
 
 @Composable
@@ -5597,10 +5849,10 @@ fun AboutDialog(onClose: () -> Unit) {
     Dialog(onDismissRequest = onClose) {
         Surface(color = Jin.card, shape = RoundedCornerShape(20.dp)) {
             Column(Modifier.padding(24.dp)) {
-                Text("烬读天下", fontFamily = FontFamily.Serif, fontSize = 22.sp, fontWeight = FontWeight.SemiBold, color = Jin.ink)
+                Text("悦听", fontFamily = FontFamily.Serif, fontSize = 22.sp, fontWeight = FontWeight.SemiBold, color = Jin.ink)
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    "版本 2.1.0 · 烬读天下\n" +
+                    "版本 2.1.0 · 悦听\n" +
                     "本地阅读工具。书是只读的，改字请在原文件上改，改完重新导入即可。\n" +
                         "分卷：在书的目录放 分卷.json，写 {\"volumes\":[{\"name\":\"卷一\",\"from\":1,\"to\":10}]}。",
                     fontSize = 12.sp, color = Jin.inkSoft, lineHeight = 20.sp
@@ -5949,7 +6201,7 @@ private fun ScanSheet(
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        items(filtered) { item ->
+                        items(filtered, key = { it.uri }) { item ->
                             ScanCell(
                                 item = item,
                                 selected = item.uri in selected,
@@ -6013,8 +6265,8 @@ private fun ScanCell(item: ScanItem, selected: Boolean, have: Boolean, onClick: 
     ) {
         Box(
             Modifier.fillMaxWidth().aspectRatio(0.72f)
-                .background(Jin.card, RoundedCornerShape(12.dp))
-                .border(1.dp, if (selected) Jin.ember else Jin.hairline, RoundedCornerShape(12.dp)),
+                .background(Jin.card, RoundedCornerShape(0.dp))
+                .border(1.dp, if (selected) Jin.ember else Jin.hairline, RoundedCornerShape(0.dp)),
             contentAlignment = Alignment.Center
         ) {
             if (bmp != null) {
@@ -6022,7 +6274,7 @@ private fun ScanCell(item: ScanItem, selected: Boolean, have: Boolean, onClick: 
                     bitmap = bmp,
                     contentDescription = title,
                     contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(12.dp))
+                    modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(0.dp))
                 )
             } else {
                 BookCover(title, Modifier.fillMaxSize(), fs = 11.sp)

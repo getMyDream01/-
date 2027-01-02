@@ -75,14 +75,14 @@ class KF8Book(
         return KF8Resource(resourceType, id, type)
     }
 
-    fun getResourceByHref(href: String): ByteArray? {
+    override fun getResourceByHref(href: String): ByteArray? {
         if (href.startsWith("recindex:")) {
             val recindex = href.substringAfter("recindex:").toIntOrNull() ?: return null
-            return getResource(recindex - 1).array()
+            return resourceBytes(recindex - 1)
         }
         val resource = parseResourceURI(href) ?: return null
         if (resource.resourceType == "flow") return null
-        return getResource(resource.id - 1).array()
+        return resourceBytes(resource.id - 1)
     }
 
     fun getFlowText(href: String): String? {
@@ -118,11 +118,11 @@ class KF8Book(
 
     fun getTextByHref(href: String, nextHref: String): String {
         val pos = parsePosURI(href) ?: return ""
-        val nextPos = parsePosURI(nextHref) ?: return ""
+        val nextPos = parsePosURI(nextHref)
         val index = getIndexByFID(pos.fid)
-        val nextIndex = getIndexByFID(nextPos.fid)
+        val nextIndex = nextPos?.let { getIndexByFID(it.fid) } ?: -1
         val startFid = pos.fid
-        val endFid = if (index == nextIndex) nextPos.fid else Int.MAX_VALUE
+        val endFid = if (index == nextIndex) nextPos?.fid ?: Int.MAX_VALUE else Int.MAX_VALUE
         val section = sections[index]
         val skel = section.skeleton
         val droppedFrags = section.frags.filter { it.index < startFid }
@@ -131,7 +131,7 @@ class KF8Book(
         val length = skel.length + frags.sumOf { it.length }
         val raw = getRaw(skel.offset, section.length)
         val lastFragDroppedLength =
-            if (index == nextIndex) frags.last().length - nextPos.offset else 0
+            if (index == nextIndex) frags.last().length - (nextPos?.offset ?: 0) else 0
         val skeleton = ByteArray(length - pos.offset - lastFragDroppedLength)
         var leftBytes = skeleton.size
         raw.copyInto(skeleton, 0, 0, skel.length)
@@ -157,7 +157,7 @@ class KF8Book(
             )
             leftBytes -= frag.length -
                     (if (isFirstFrag) pos.offset else 0) -
-                    (if (isLastFrag && index == nextIndex) nextPos.offset else 0)
+                    (if (isLastFrag && index == nextIndex) (nextPos?.offset ?: 0) else 0)
             if (isFirstFrag) {
                 droppedFragsLength += pos.offset
             }
@@ -198,13 +198,18 @@ class KF8Book(
     }
 
     private fun processNCX() {
-        val ncx = getNCX() ?: return
-        fun fmap(item: NCX): TOC {
-            val (fid, off) = item.pos!!
-            val href = makePosURI(fid, off)
-            return TOC(item.label, href, item.children?.map(::fmap))
+        val ncx = getNCX()
+        if (!ncx.isNullOrEmpty()) {
+            fun fmap(item: NCX): TOC {
+                val (fid, off) = item.pos!!
+                val href = makePosURI(fid, off)
+                return TOC(item.label, href, item.children?.map(::fmap))
+            }
+            toc = ncx.map(::fmap)
+        } else {
+            // NCX 缺失/损坏：对齐 KF6 路线，按 section 平铺兜底成目录，标题在抽取层从段内提取。
+            toc = sections.map { TOC("", it.href, null) }
         }
-        toc = ncx.map(::fmap)
     }
 
     private fun makePosURI(fid: Int, off: Int): String {

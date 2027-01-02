@@ -129,6 +129,34 @@ actual object MusicEngine {
         }
     }
 
+    /** 只装载并定位到 startMs，不 start；冷启动恢复上次曲目后，用户点播放再续上位置 */
+    actual fun prepare(uri: String, startMs: Long): Boolean {
+        release()
+        val ctx = AndroidApp.activity?.applicationContext ?: return false
+        val p = MediaPlayer()
+        return try {
+            p.setDataSource(ctx, Uri.parse(uri))
+            p.isLooping = false
+            p.setOnCompletionListener {
+                val cb = endCb
+                android.os.Handler(android.os.Looper.getMainLooper()).post { cb?.invoke() }
+            }
+            p.setOnErrorListener { _, what, extra ->
+                AppLog.i("music", "装载出错 what=$what extra=$extra")
+                true
+            }
+            p.prepare()
+            if (startMs > 0) p.seekTo(startMs.toInt())
+            mp = p
+            curUri = uri
+            true
+        } catch (t: Throwable) {
+            AppLog.i("music", "装载不了这个格式：${t.message}")
+            runCatching { p.release() }
+            false
+        }
+    }
+
     actual fun resume(): Boolean {
         val p = mp ?: return false
         return runCatching {

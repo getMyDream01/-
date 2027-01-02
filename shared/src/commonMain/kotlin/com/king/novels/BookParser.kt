@@ -3,6 +3,26 @@ package com.king.novels
 import com.king.novels.mobi.MobiExtract
 
 /**
+ * epub 一章正文 HTML → 富文本段（图片段 + 段内粗/斜/链接区间 + 段级对齐/标题/引用）。
+ * 安卓端用 Jsoup 遍历 DOM 产出；纯文本兜底链路不调用。
+ */
+expect fun parseEpubParas(
+    html: String,
+    baseDir: String,
+    cssSheets: List<Pair<String, String>>
+): List<RichPara>
+
+/** 两参重载：无样式表时的兜底，正文解析链路仍可按旧签名调用。 */
+fun parseEpubParas(html: String, baseDir: String): List<RichPara> =
+    parseEpubParas(html, baseDir, emptyList())
+
+/**
+ * epub 一章正文 HTML → 富文本补充：正文插图清单 + 批注组（段评楼层/批注图）。
+ * 安卓端用 Jsoup 遍历 DOM 产出；解析失败返回空 [ChapterRich] 由渲染层兜底。
+ */
+expect fun parseEpubRich(html: String, baseDir: String): ChapterRich
+
+/**
  * 本机解析各种电子书：txt / md / epub / mobi / azw3 / docx / fb2 / html / rtf。
  * 全部在手机本地做，不需要电脑上的服务。
  */
@@ -15,8 +35,16 @@ object BookParser {
         val coverBytes: ByteArray?
     )
 
-    /** 目录条目：标题 + 留盘原文件里的定位（epub 相对路径，可带 #锚点） */
-    class TocEntry(val title: String, val href: String)
+    /** 目录条目：标题 + 留盘原文件里的定位（epub 相对路径，可带 #锚点）；纯文本章带字符偏移 start/len。
+     *  level 从 1 起（NCX/nav 嵌套深度）；isGroup=true 表示有子项的顶级分组标题（不对应正文章）。 */
+    class TocEntry(
+        val title: String,
+        val href: String,
+        val start: Int = 0,
+        val len: Int = 0,
+        val level: Int = 0,
+        val isGroup: Boolean = false
+    )
 
     /** 只解析目录与封面的结果：不出正文，正文按需再解 */
     class TocDoc(
@@ -53,6 +81,13 @@ object BookParser {
         return repairStored(fixMojibake(base))
     }
 
+    /** 归一化纯文本：与切章偏移基准一致（换行统一、去 BOM），纯文本按偏移截取时须先用它处理 */
+    fun normalizePlain(raw: String): String =
+        raw.replace("\r\n", "\n").replace('\r', '\n').removePrefix("\uFEFF")
+
+    /** 解码并归一化纯文本，供按章偏移截取使用 */
+    fun decodePlain(bytes: ByteArray): String = normalizePlain(decodeAny(bytes))
+
     fun parse(fileName: String, bytes: ByteArray, forcedCharset: String? = null): Parsed? {
         val ext = fileName.substringAfterLast('.', "").lowercase()
         val doc = when (ext) {
@@ -71,7 +106,7 @@ object BookParser {
             val t = repairStored(c.title)
             val b = repairStored(c.body)
             if (t !== c.title || b !== c.body) fixed++
-            if (t === c.title && b === c.body) c else StoredChapter(t, b)
+            if (t === c.title && b === c.body) c else StoredChapter(t, b, isVolume = c.isVolume)
         }
         if (fixed > 0) AppLog.i("decode", "${doc.title} 逐章纠回 $fixed 章乱码")
         return if (fixed > 0) Parsed(doc.title, doc.kind, clean, doc.coverBytes) else doc
@@ -194,24 +229,25 @@ object BookParser {
         }
         val order = Regex("<itemref\\s[^>]*>").findAll(opf).mapNotNull { attr(it.value, "idref") }.toList()
 
+        // 目录优先 NCX（EPUB2），其次 nav Document（EPUB3）；都解析不出再按 spine 平铺兜底。
         val ncxPath = items.values.firstOrNull { it.second == "application/x-dtbncx+xml" }?.first
             ?: items.values.firstOrNull { it.first.endsWith(".ncx", true) }?.first
-        val ncxTitles = HashMap<String, String>()
+        var ncxEntries: List<TocEntry> = emptyList()
         if (ncxPath != null) {
             val ncx = entry(baseDir + ncxPath)?.let { decodeBookText(it) }
-            if (ncx != null) {
-                Regex("(?is)<navPoint[^>]*>(.*?)</navPoint>").findAll(ncx).forEach { m ->
-                    val block = m.groupValues[1]
-                    val t = Regex("(?is)<text>([^<]*)</text>").find(block)?.groupValues?.get(1)?.trim().orEmpty()
-                    val src = Regex("src=\"([^\"]+)\"").find(block)?.groupValues?.get(1)
-                        ?: Regex("src='([^']+)'").find(block)?.groupValues?.get(1)
-                    if (t.isNotBlank() && src != null) ncxTitles[src.substringBefore('#')] = t
-                }
-            }
+            if (ncx != null) ncxEntries = parseNcxToc(ncx)
         }
+        val navHref = items.entries.firstOrNull { it.value.third.contains("nav") }?.value?.first
+        var navEntries: List<TocEntry> = emptyList()
+        if (navHref != null) {
+            val nav = entry(baseDir + navHref)?.let { decodeBookText(it) }
+            if (nav != null) navEntries = parseNavToc(nav)
+        }
+        val tocEntries = ncxEntries.ifEmpty { navEntries }
 
         val entries = ArrayList<TocEntry>()
         var coverAdded = false
+        val byToc = tocEntries.associateBy { it.href.substringBefore('#') }
         order.forEach { id ->
             val it = items[id] ?: return@forEach
             if (isCoverResource(it.first)) {
@@ -221,12 +257,16 @@ object BookParser {
                 }
                 return@forEach
             }
-            val raw = entry(baseDir + it.first) ?: return@forEach
             val key = it.first.substringBefore('#')
-            val t = ncxTitles[key]
-                ?: Regex("(?is)<h[1-3][^>]*>([^<]{1,60})</h[1-3]>").find(decodeBookText(raw))?.groupValues?.get(1)?.trim()
-                ?: "第${entries.size + 1}节"
-            entries.add(TocEntry(t, it.first))
+            val toc = byToc[key]
+            if (toc != null) {
+                entries += toc
+            } else {
+                val raw = entry(baseDir + it.first) ?: return@forEach
+                val t = Regex("(?is)<h[1-3][^>]*>([^<]{1,60})</h[1-3]>").find(decodeBookText(raw))?.groupValues?.get(1)?.trim()
+                    ?: "第${entries.size + 1}节"
+                entries.add(TocEntry(t, it.first))
+            }
         }
         if (entries.isEmpty()) return null
 
@@ -246,20 +286,208 @@ object BookParser {
 
     /** 懒加载：从留盘解压出的 epub zip 里按 href 取一章正文（纯文本）。 */
     fun epubChapterText(zip: Map<String, ByteArray>, href: String): String {
-        val key = href.substringBefore('#')
-        val raw = zip[key] ?: zip.entries.firstOrNull { it.key.replace('\\', '/').endsWith("/" + key) }?.value
-            ?: zip.entries.firstOrNull { it.key.endsWith(key) }?.value ?: return ""
+        val raw = epubRaw(zip, href) ?: return ""
         return plainText(decodeAny(raw))
     }
+
+    /** 懒加载：从 epub zip 里取一章的富文本补充（正文插图 + 批注组）；纯文本兜底仍在 body。 */
+    fun epubChapterRich(zip: Map<String, ByteArray>, href: String): ChapterRich {
+        val raw = epubRaw(zip, href) ?: return ChapterRich()
+        val html = decodeAny(raw)
+        val baseDir = href.substringBefore('#').substringBeforeLast('/', "")
+        return runCatching { parseEpubRich(html, baseDir) }.getOrDefault(ChapterRich())
+    }
+
+    /**
+     * 懒加载：把一章 epub 正文按 HTML 段切成富文本段（文本段 / 图片段）。
+     * 只保留常用语义：粗/斜/居中/引用缩进；复杂 CSS 样式不做全量复刻。
+     * 纯文本兜底仍走 [epubChapterText]，这里只补充段模型与样式，解析失败返回空列表由渲染层兜底。
+     */
+    fun epubChapterParas(zip: Map<String, ByteArray>, href: String): List<RichPara> {
+        val raw = epubRaw(zip, href) ?: return emptyList()
+        val html = decodeAny(raw)
+        val baseDir = href.substringBefore('#').substringBeforeLast('/', "")
+        val cssSheets = extractStylesheets(html, baseDir, zip)
+        return runCatching { parseEpubParas(html, baseDir, cssSheets) }.getOrDefault(emptyList())
+    }
+
+    /**
+     * 抽章节依赖的样式表：`<link rel="stylesheet" href>` 从留盘 zip 取文本；章节内 `<style>` 文本
+     * 作为文档内联规则排在链接样式表之后（对齐 Lumi EpubCssIndex.plus 的文档顺序口径）。
+     * 返回 (样式表路径, CSS 文本)，取不到的条目跳过。
+     */
+    private fun extractStylesheets(
+        html: String,
+        baseDir: String,
+        zip: Map<String, ByteArray>
+    ): List<Pair<String, String>> {
+        val sheets = ArrayList<Pair<String, String>>()
+        val linkRegex = Regex(
+            """<link\b[^>]*>""",
+            setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
+        )
+        linkRegex.findAll(html).forEach { tag ->
+            val attrs = tag.value
+            val rel = Regex("""rel\s*=\s*["']([^"']*)["']""", RegexOption.IGNORE_CASE)
+                .find(attrs)?.groupValues?.get(1)?.lowercase().orEmpty()
+            if (!rel.contains("stylesheet")) return@forEach
+            val href = Regex("""href\s*=\s*["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+                .find(attrs)?.groupValues?.get(1) ?: return@forEach
+            val relPath = normalizeRel(href, baseDir) ?: return@forEach
+            val bytes = zip[relPath] ?: zip.entries.firstOrNull {
+                it.key.replace('\\', '/').endsWith("/$relPath")
+            }?.value ?: return@forEach
+            val text = decodeBookText(bytes)
+            if (text.isNotBlank()) sheets += relPath to text
+        }
+        Regex("""<style\b[^>]*>(.*?)</style>""",
+            setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
+        ).findAll(html).forEach { m ->
+            val text = m.groupValues[1].trim()
+            if (text.isNotBlank()) sheets += "$baseDir(inline)" to text
+        }
+        return sheets
+    }
+
+    /** NCX 层级目录：深度计数法递归 navPoint，level 从 1 起；有子项的顶级条目标记为分组标题。 */
+    private fun parseNcxToc(xml: String, level: Int = 1, out: MutableList<TocEntry> = mutableListOf()): List<TocEntry> {
+        var from = 0
+        while (from < xml.length) {
+            val open = xml.indexOf("<navPoint", from)
+            if (open < 0) break
+            val tagEnd = xml.indexOf('>', open)
+            if (tagEnd < 0) break
+            var depth = 1
+            var pos = tagEnd + 1
+            var matched = false
+            while (pos < xml.length && depth > 0) {
+                val nextOpen = xml.indexOf("<navPoint", pos)
+                val nextClose = xml.indexOf("</navPoint>", pos)
+                if (nextClose < 0) break
+                if (nextOpen in 0 until nextClose) {
+                    depth++
+                    pos = xml.indexOf('>', nextOpen) + 1
+                } else {
+                    depth--
+                    if (depth == 0) {
+                        processNcxPoint(xml.substring(tagEnd + 1, nextClose), level, out)
+                        from = nextClose + "</navPoint>".length
+                        matched = true
+                        break
+                    }
+                    pos = nextClose + "</navPoint>".length
+                }
+            }
+            if (!matched) break
+        }
+        return out
+    }
+
+    private fun processNcxPoint(block: String, level: Int, out: MutableList<TocEntry>) {
+        val t = Regex("(?is)<text[^>]*>([^<]+)</text>").find(block)?.groupValues?.get(1)?.trim().orEmpty()
+        val src = Regex("""<content\s+src="([^"]+)"""").find(block)?.groupValues?.get(1)
+            ?: Regex("<content\\s+src='([^']+)'").find(block)?.groupValues?.get(1)
+        if (t.isBlank() || src == null) return
+        val hasChildren = block.contains("<navPoint")
+        out += TocEntry(t, src, level = level, isGroup = hasChildren && level == 1)
+        if (hasChildren) parseNcxToc(block, level + 1, out)
+    }
+
+    /** EPUB3 nav Document：递归 nav>ol>li 嵌套，level 从 1 起。 */
+    private fun parseNavToc(navHtml: String): List<TocEntry> {
+        val navRegex = Regex(
+            """<nav[^>]*(?:epub:type="toc"|id="toc")[^>]*>(.*?)</nav>""",
+            setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
+        )
+        val navContent = navRegex.find(navHtml)?.groupValues?.get(1) ?: return emptyList()
+        val out = mutableListOf<TocEntry>()
+        parseNavOl(navContent, 1, out)
+        return out
+    }
+
+    private fun parseNavOl(html: String, level: Int, out: MutableList<TocEntry>) {
+        var from = 0
+        while (from < html.length) {
+            val open = html.indexOf("<li", from)
+            if (open < 0) break
+            val tagEnd = html.indexOf('>', open)
+            if (tagEnd < 0) break
+            var depth = 1
+            var pos = tagEnd + 1
+            var matched = false
+            while (pos < html.length && depth > 0) {
+                val nextOpen = html.indexOf("<li", pos)
+                val nextClose = html.indexOf("</li>", pos)
+                if (nextClose < 0) break
+                if (nextOpen in 0 until nextClose) {
+                    depth++
+                    pos = html.indexOf('>', nextOpen) + 1
+                } else {
+                    depth--
+                    if (depth == 0) {
+                        processNavLi(html.substring(tagEnd + 1, nextClose), level, out)
+                        from = nextClose + "</li>".length
+                        matched = true
+                        break
+                    }
+                    pos = nextClose + "</li>".length
+                }
+            }
+            if (!matched) break
+        }
+    }
+
+    private fun processNavLi(content: String, level: Int, out: MutableList<TocEntry>) {
+        val aMatch = Regex("""<a[^>]*href="([^"]+)"[^>]*>([^<]+)</a>""", RegexOption.IGNORE_CASE)
+            .find(content) ?: return
+        val href = aMatch.groupValues[1]
+        val title = aMatch.groupValues[2].trim()
+        val hasChildren = content.contains("<ol")
+        out += TocEntry(title, href, level = level, isGroup = hasChildren && level == 1)
+        if (hasChildren) parseNavOl(content, level + 1, out)
+    }
+
+    private fun epubRaw(zip: Map<String, ByteArray>, href: String): ByteArray? {
+        val key = href.substringBefore('#')
+        return zip[key]
+            ?: zip.entries.firstOrNull { it.key.replace('\\', '/').endsWith("/$key") }?.value
+            ?: zip.entries.firstOrNull { it.key.endsWith(key) }?.value
+    }
+
+    /** 相对章目录解析图片/链接条目名；去 fragment/query、规范化 `..`/`.`，拒绝绝对路径与外链 scheme。 */
+    internal fun normalizeRel(src: String, baseDir: String): String? {
+        val clean = unescape(src).trim().substringBefore('#').substringBefore('?')
+        if (clean.isBlank() || clean.startsWith("/") || schemeRegex.containsMatchIn(clean)) return null
+        val combined = if (baseDir.isEmpty()) clean else "$baseDir/$clean"
+        val segments = ArrayDeque<String>()
+        for (seg in combined.replace('\\', '/').split('/')) {
+            when (seg) {
+                "", "." -> Unit
+                ".." -> if (segments.isNotEmpty()) segments.removeLast()
+                else -> segments.addLast(seg)
+            }
+        }
+        return segments.joinToString("/").takeIf { it.isNotEmpty() }
+    }
+
+    private val schemeRegex = Regex("^[A-Za-z][A-Za-z0-9+.-]*:")
 
     /** 懒加载：只解析 mobi/azw3 内嵌目录骨架（标题 + 原始章节序号），正文翻开时从缓存 Out 按需取。 */
     fun parseTocMobi(fileName: String, bytes: ByteArray): TocDoc? {
         val out = MobiExtract.extract(bytes) ?: return null
         val entries = ArrayList<TocEntry>()
         out.chapters.forEachIndexed { i, (t, html) ->
+            val isGroup = out.groups.getOrNull(i) ?: false
             val body = plainText(html)
-            if (body.isBlank() || isTocScaffold(body)) return@forEachIndexed
-            entries.add(TocEntry(t.trim().take(48), "idx:$i"))
+            // 分组标题节点不对应独立正文，保留条目用于目录折叠/缩进；普通章空正文才跳过。
+            if (!isGroup && (body.isBlank() || isTocScaffold(body))) return@forEachIndexed
+            entries.add(
+                TocEntry(
+                    t.trim().take(48), "idx:$i",
+                    level = out.levels.getOrNull(i) ?: 1,
+                    isGroup = isGroup
+                )
+            )
         }
         if (entries.isEmpty()) return null
         val title = out.title.trim().takeIf { it.isNotBlank() }
@@ -267,17 +495,21 @@ object BookParser {
         return TocDoc(title, "mobi", entries, out.cover)
     }
 
-    /** 懒加载：从 mobi 骨架解析结果 Out 里按原始序号取一章正文（纯文本）。 */
-    fun mobiTocChapter(out: MobiExtract.Out, index: Int): String {
-        val html = out.chapters.getOrNull(index)?.second ?: return ""
-        return plainText(html)
-    }
-
     /**
      * 懒加载：文本类（txt/md/rtf/html/fb2/docx）目录解析。整本解析结果在阅读时按书缓存，
      * 导入只取标题 + 章节序号（前缀 txt:），不落 body.txt。
      */
     fun parseTocTextLike(fileName: String, bytes: ByteArray): TocDoc? {
+        val ext = fileName.substringAfterLast('.', "").lowercase()
+        val plain = ext == "" || ext in setOf("txt", "text", "md", "markdown")
+        if (plain) {
+            val text = decodePlain(bytes)
+            if (text.isBlank()) return null
+            val offs = splitChaptersWithOff(text)
+            if (offs.isEmpty()) return null
+            val entries = offs.map { TocEntry(it.title, "txt:off", start = it.start, len = it.len) }
+            return TocDoc(titleOf(fileName, text), ext.ifBlank { "txt" }, entries, null)
+        }
         val parsed = parse(fileName, bytes) ?: return null
         val entries = parsed.chapters.mapIndexed { i, c -> TocEntry(c.title, "txt:$i") }
         if (entries.isEmpty()) return null

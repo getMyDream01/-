@@ -1,12 +1,20 @@
 package com.king.novels
 
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.RenderEffect
 import androidx.compose.ui.graphics.layer.GraphicsLayer
+import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.unit.IntSize
 
 /**
  * 液态玻璃（Liquid Glass）取样参数，单位全是 px。
@@ -54,6 +62,29 @@ internal expect fun glassBlurEffect(radiusPx: Float): RenderEffect?
 internal class PageBackdrop(val layer: GraphicsLayer) {
     /** 这一层在窗口里的位置，用来把玻璃自己那块矩形换算到图层坐标系 */
     var coords: LayoutCoordinates? by mutableStateOf(null)
+}
+
+/**
+ * 自研录制层（与书架壳 / 底栏玻璃同源，已验证可用）：把二级页内容录进离屏图层，
+ * 供顶栏磨砂玻璃采样。设备不支持时返回 null，顶栏退回普通纸色面。
+ * 注意：com.kyant.backdrop 的 LayerBackdrop 录制路径在本版 Compose 上录空，勿再用。
+ */
+@Composable
+internal fun rememberPageBackdrop(): PageBackdrop? {
+    val layer = rememberGraphicsLayer()
+    val ok = glassLensSupported()
+    return remember(layer, ok) { if (ok) PageBackdrop(layer) else null }
+}
+
+/** 把内容容器录制进 [pb] 的离屏图层，并记录自身布局坐标；采样端据此换算取景偏移。 */
+internal fun Modifier.pageBackdropRecord(pb: PageBackdrop?): Modifier {
+    if (pb == null) return this
+    return this
+        .onGloballyPositioned { pb.coords = it }
+        .drawWithContent {
+            pb.layer.record(IntSize(size.width.toInt(), size.height.toInt())) { this@drawWithContent.drawContent() }
+            drawLayer(pb.layer)
+        }
 }
 
 internal val LocalPageBackdrop = compositionLocalOf<PageBackdrop?> { null }

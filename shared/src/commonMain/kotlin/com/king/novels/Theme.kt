@@ -45,6 +45,10 @@ object Skin {
     var showDivider by mutableStateOf(readBool("skinDivider", true))
     /** 护眼：全局暖色蒙层 */
     var warm by mutableStateOf(readBool("skinWarm", false))
+    /** 全站界面背景图：白天 / 夜间各一张，按当前深浅模式取 [uiBg] */
+    var uiBgDay by mutableStateOf(readStr("uiBgDay", ""))
+    var uiBgNight by mutableStateOf(readStr("uiBgNight", ""))
+    val uiBg: String get() = if (dark) uiBgNight else uiBgDay
     /** 主题风格（照参考「外观 · 主题风格」）。只有 Material Design 真正落地，
      *  其余四种先在菜单里登记、选了不生效 */
     var styleKey by mutableStateOf(readStr("skinStyle", "material"))
@@ -90,6 +94,11 @@ object Skin {
     fun applySectionCorner(v: Boolean) { sectionCorner = v; Prefs.put("skinSectionCorner", v.toString()); }
     fun applyShowDivider(v: Boolean) { showDivider = v; Prefs.put("skinDivider", v.toString()); }
     fun applyWarm(v: Boolean) { warm = v; Prefs.put("skinWarm", v.toString()); AppLog.i("skin", "护眼蒙层 = $v") }
+    fun applyUiBg(day: String, night: String) {
+        uiBgDay = day; uiBgNight = night
+        Prefs.put("uiBgDay", day); Prefs.put("uiBgNight", night)
+        AppLog.i("skin", "全站背景图 day=${if (day.isBlank()) "无" else "有"} night=${if (night.isBlank()) "无" else "有"}")
+    }
 
     fun chooseStyle(v: String) {
         styleKey = v

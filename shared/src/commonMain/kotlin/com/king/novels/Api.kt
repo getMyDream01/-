@@ -35,7 +35,11 @@ data class ChapterInfo(
     val fileName: String,
     val chars: Int,
     val volume: String,
-    val updatedAt: String = ""
+    val updatedAt: String = "",
+    /** 该条目是一卷（卷标题），而非普通章 */
+    val isVolume: Boolean = false,
+    /** 目录层级，从 1 起；0 为旧数据兜底 */
+    val level: Int = 0
 )
 
 @Serializable

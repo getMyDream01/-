@@ -232,12 +232,12 @@ object ReadThemes {
     }
 
     /** 导出：一行格式头、一行名字、一行快照，纯文本文件 */
-    fun exportText(t: T): String = "烬读主题-v1\n" + t.name + "\n" + t.data
+    fun exportText(t: T): String = "悦听主题-v1\n" + t.name + "\n" + t.data
 
     /** 导入：认那三行，名字空着就叫「导入主题」；重名自动加序号，免得列表里两格一模一样 */
     fun importText(text: String): T? {
         val body = text.lines().dropWhile { it.isBlank() }
-        if (body.size < 3 || !body[0].trim().startsWith("烬读主题")) return null
+        if (body.size < 3 || !body[0].trim().startsWith("悦听主题")) return null
         val data = body.drop(2).joinToString("\n").trim()
         if (data.isBlank()) return null
         var name = body[1].trim().ifBlank { "导入主题" }

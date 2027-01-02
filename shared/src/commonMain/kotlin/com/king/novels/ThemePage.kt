@@ -18,7 +18,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -28,7 +27,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.KeyboardArrowRight
 import androidx.compose.material3.Icon
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
@@ -40,7 +38,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -48,11 +45,8 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Popup
-import androidx.compose.ui.window.PopupProperties
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
@@ -68,7 +62,7 @@ import kotlin.math.sin
  * 留下的每一行都真的写进 Prefs / Skin，改完立刻能看到。
  */
 @Composable
-fun ThemeBody(onOpenDock: () -> Unit = {}) {
+fun ThemeBody() {
     var st by remember { mutableStateOf(loadSettings()) }
     var fontPath by remember { mutableStateOf(Prefs.get("userFont", "")) }
     var fontSheet by remember { mutableStateOf(false) }
@@ -105,22 +99,6 @@ fun ThemeBody(onOpenDock: () -> Unit = {}) {
         if (key == "custom") pickerOpen = true else Skin.chooseAccent(key)
     }
 
-    // ── 四、主题风格（点开是浮在行下面那张下拉卡，照参考） ────
-    var styleMenu by remember { mutableStateOf(false) }
-    var styleRowH by remember { mutableStateOf(0) }
-    Box(Modifier.fillMaxWidth()) {
-        ApStyleRow(
-            apStyleName(Skin.styleKey),
-            Modifier.onGloballyPositioned { styleRowH = it.size.height }
-        ) { styleMenu = true }
-        if (styleMenu) {
-            ApStyleMenu(Skin.styleKey, styleRowH, { styleMenu = false }) { key ->
-                Skin.chooseStyle(key)
-                styleMenu = false
-            }
-        }
-    }
-
     // 自定义颜色：一支色的十二种现成选法，深色下自动提亮
     ApNavRow("自定义颜色", value = Skin.customAccent.uppercase()) { pickerOpen = true }
 
@@ -131,27 +109,6 @@ fun ThemeBody(onOpenDock: () -> Unit = {}) {
     ApNavRow("主题管理", desc = "管理、导入导出完整主题包", value = "${packs().size} 套") {
         packsOpen = true
         packTick++
-    }
-
-    // ── 五、容器与卡片 ────────────────────────────────────
-    MdSection("容器与卡片") {
-        MdSliderItem(
-            "卡片背景不透明度", Skin.cardAlpha * 100f, 55f..100f,
-            "${(Skin.cardAlpha * 100).toInt()}", "%",
-            desc = "越低纸色越透出来", step = 5f
-        ) { Skin.applyCardAlpha(it / 100f) }
-        MdSwitchItem(
-            "设置分组圆角", Skin.sectionCorner,
-            desc = "关掉后用直角外轮廓"
-        ) { Skin.applySectionCorner(it) }
-        MdSwitchItem(
-            "显示分隔线", Skin.showDivider,
-            desc = "组内每行之间那条细线"
-        ) { Skin.applyShowDivider(it) }
-        MdSwitchItem(
-            "扁平化界面", Skin.flat,
-            desc = "直角、去边线；和上面那两项互不冲突，取自各的开关"
-        ) { Skin.applyFlat(it) }
     }
 
     // ── 四、字体、背景与纸色 ──────────────────────────────
@@ -184,27 +141,45 @@ fun ThemeBody(onOpenDock: () -> Unit = {}) {
         }
     }
 
-    // 背景图本身归「阅读界面 · 背景」那一层按主题管：这里只剩压成灰调的处理
-    MdSection("背景图处理") {
-        MdSliderItem(
-            "去色", st.bgGray, 0f..1f, "${(st.bgGray * 100).toInt()}", "%",
-            desc = "把彩图压成灰调；背景图在阅读界面里调", step = 0.05f
-        ) { put(st.copy(bgGray = it)) }
-    }
-
-    // ── 六、主界面 ────────────────────────────────────────
-    // 全局的「隐藏状态栏 / 隐藏导航栏」只在「设置 · 阅读界面」留一处，
-    // 这里不再挂一份反相的「显示状态栏 / 显示导航栏」，免得同一个开关两处入口
-    MdSection("主界面") {
-        // 底部那条导航栏自己的样式，单独一页（三级页）
+    // 全站界面背景图：书架 / 我的 / 设置页铺这张；白天、夜间各一张，按深浅模式自动切换
+    var uiDay by remember { mutableStateOf(Skin.uiBgDay) }
+    var uiNight by remember { mutableStateOf(Skin.uiBgNight) }
+    MdSection("界面背景图") {
         MdItem(
-            "导航栏",
-            desc = if (Prefs.get("navDockFloat", "true").toBoolean()) "现在用悬浮胶囊"
-            else "现在是一条通栏",
-            value = "设置"
+            "白天背景图",
+            desc = if (uiDay.isBlank()) "浅色模式下铺这张；没传用纯纸色" else "已传一张，可换一张或清除",
+            value = if (uiDay.isBlank()) "上传" else "更换"
         ) {
-            AppLog.i("theme", "打开导航栏设置页")
-            onOpenDock()
+            pickThemeImage("uiDay") { p ->
+                if (p != null) {
+                    uiDay = p
+                    Skin.applyUiBg(uiDay, uiNight)
+                }
+            }
+        }
+        if (uiDay.isNotBlank()) {
+            MdItem("清除白天背景图", value = "清除") {
+                uiDay = ""
+                Skin.applyUiBg(uiDay, uiNight)
+            }
+        }
+        MdItem(
+            "夜间背景图",
+            desc = if (uiNight.isBlank()) "深色模式下铺这张；没传用纯纸色" else "已传一张，可换一张或清除",
+            value = if (uiNight.isBlank()) "上传" else "更换"
+        ) {
+            pickThemeImage("uiNight") { p ->
+                if (p != null) {
+                    uiNight = p
+                    Skin.applyUiBg(uiDay, uiNight)
+                }
+            }
+        }
+        if (uiNight.isNotBlank()) {
+            MdItem("清除夜间背景图", value = "清除") {
+                uiNight = ""
+                Skin.applyUiBg(uiDay, uiNight)
+            }
         }
     }
 
@@ -214,42 +189,6 @@ fun ThemeBody(onOpenDock: () -> Unit = {}) {
             "上下翻页按钮", st.navButtons,
             desc = "阅读页右侧浮出两枚上下箭头，不点屏幕也能翻"
         ) { put(st.copy(navButtons = it)) }
-        MdSwitchItem(
-            "自带 CSS 样式", st.cssEnabled,
-            desc = if (st.cssEnabled) "已启用，下面的样式表覆盖正文排版" else "关闭时正文按字体/行距/颜色等设置项走"
-        ) { put(st.copy(cssEnabled = it)) }
-        if (st.cssEnabled) {
-            OutlinedTextField(
-                value = st.cssSource, onValueChange = { v -> put(st.copy(cssSource = v)) },
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp)
-                    .heightIn(min = 130.dp),
-                textStyle = androidx.compose.ui.text.TextStyle(
-                    fontSize = 13.sp, color = Jin.ink, fontFamily = FontFamily.Monospace
-                ),
-                placeholder = {
-                    Text(
-                        "body {\n  font-size: 18px;\n  line-height: 1.9;\n  color: #2B2B2B;\n  text-align: justify;\n}",
-                        fontSize = 12.sp, color = Jin.inkFaint
-                    )
-                },
-                keyboardOptions = KeyboardOptions(imeAction = androidx.compose.ui.text.input.ImeAction.Default)
-            )
-            Row(
-                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                MdTonalButton("套用示例") {
-                    put(st.copy(cssSource = "body {\n  font-size: 18px;\n  line-height: 1.9;\n  letter-spacing: 0;\n  font-weight: normal;\n  color: #2B2B2B;\n  text-align: justify;\n  text-indent: 2;\n  margin-bottom: 0.3;\n}"))
-                    AppLog.i("css", "套用示例样式表")
-                }
-                MdTonalButton("清空") { put(st.copy(cssSource = "")) }
-            }
-            Text(
-                "认得：font-size / line-height / letter-spacing / font-weight / color / text-align / text-indent / margin-bottom；不认的属性忽略。插图需解析器支持，本端暂不抽取。",
-                fontSize = 12.sp, color = Jin.inkSoft,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
-            )
-        }
     }
 
     // ── 八、护眼模式 ──────────────────────────────────────
@@ -323,7 +262,7 @@ fun ThemeBody(onOpenDock: () -> Unit = {}) {
             value = "恢复"
         ) { resetOpen = true }
         Text(
-            "烬读天下 3.40.0 · 外观",
+            "悦听 3.40.0 · 外观",
             fontSize = 11.sp, color = Jin.inkFaint,
             modifier = Modifier.padding(start = 16.dp, top = 10.dp, bottom = 4.dp)
         )
@@ -788,69 +727,6 @@ private fun ApPaletteTile(name: String, main: Color, alt: Color, selected: Boole
             color = if (selected) Jin.ink else Jin.inkSoft,
             fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal
         )
-    }
-}
-
-/** 主题风格那一行：标题在上、当前风格名在下（强调色），点开是下拉卡 */
-@Composable
-private fun ApStyleRow(value: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
-    Column(modifier.fillMaxWidth().clickable { onClick() }.padding(horizontal = 4.dp, vertical = 16.dp)) {
-        Text("主题风格", fontSize = 16.sp, color = Jin.ink)
-        Spacer(Modifier.height(3.dp))
-        Text(value, fontSize = 13.sp, color = Jin.ember)
-    }
-}
-
-private val apStyles = listOf(
-    "material" to "Material Design",
-    "miuix" to "Miuix",
-    "mochi" to "Mochi",
-    "coui" to "COUI",
-    "oxygenx" to "OxygenX"
-)
-
-private fun apStyleName(k: String) = apStyles.firstOrNull { it.first == k }?.second ?: "Material Design"
-
-/**
- * 风格下拉：贴着那一行下面浮出一张小卡（参考里就是这样一个浮层，不是底部面板）。
- * 只有 Material Design 这套真的接上了；另外四种先灰显、点不动，不假装生效。
- */
-@Composable
-private fun ApStyleMenu(current: String, offsetY: Int, onDismiss: () -> Unit, onPick: (String) -> Unit) {
-    Popup(
-        alignment = Alignment.TopStart,
-        offset = IntOffset(0, offsetY),
-        onDismissRequest = onDismiss,
-        properties = PopupProperties(focusable = true)
-    ) {
-        Column(
-            Modifier.width(250.dp)
-                .shadow(18.dp, RoundedCornerShape(16.dp), clip = false)
-                .clip(RoundedCornerShape(16.dp))
-                .background(Jin.card)
-        ) {
-            apStyles.forEachIndexed { i, (key, name) ->
-                val ready = key == "material"
-                val on = current == key
-                if (i > 0) Box(Modifier.fillMaxWidth().height(1.dp).background(Jin.hairline))
-                Row(
-                    Modifier.fillMaxWidth().height(52.dp)
-                        .clickable(enabled = ready) { onPick(key) }
-                        .padding(horizontal = 18.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        name, fontSize = 16.sp, maxLines = 1, modifier = Modifier.weight(1f),
-                        color = if (ready) Jin.ink else Jin.inkFaint
-                    )
-                    if (on) {
-                        Icon(Icons.Default.Check, contentDescription = null, tint = Jin.ember, modifier = Modifier.size(19.dp))
-                    } else if (!ready) {
-                        Text("未实现", fontSize = 11.sp, color = Jin.inkFaint)
-                    }
-                }
-            }
-        }
     }
 }
 

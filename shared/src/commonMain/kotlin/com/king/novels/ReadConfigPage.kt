@@ -35,7 +35,6 @@ fun ReadInterfaceBody() {
     var orient by remember { mutableStateOf(Prefs.get("screenOrientation", "跟随系统")) }
     var alwaysOn by remember { mutableStateOf(Prefs.get("screenTimeout", "true").toBoolean()) }
     var hideStatus by remember { mutableStateOf(globalHideStatus()) }
-    var hideNav by remember { mutableStateOf(globalHideNav()) }
     var fillCut by remember { mutableStateOf(Prefs.get("fillCutout", "false").toBoolean()) }
     var expandCut by remember { mutableStateOf(Prefs.get("expandCutout", "false").toBoolean()) }
     var menuAlpha by remember { mutableStateOf(Prefs.get("menuAlpha", "100").toFloatOrNull() ?: 100f) }
@@ -68,14 +67,6 @@ fun ReadInterfaceBody() {
             hideStatus = v
             setHideStatus(v)
             AppLog.i("edge", "全局隐藏状态栏 = $v")
-        }
-        MdSwitchItem(
-            "全局隐藏导航栏", hideNav,
-            desc = "主界面底部三键／手势条收起来；阅读页另有自己的开关"
-        ) { v ->
-            hideNav = v
-            setHideNav(v)
-            AppLog.i("edge", "全局隐藏导航栏 = $v")
         }
         MdSwitchItem("填充刘海区域", fillCut, desc = "正文顶到刘海两侧的空白里") { v ->
             fillCut = v
@@ -244,7 +235,7 @@ fun ReadInterfaceBody() {
             fontSize = 11.sp, color = Jin.inkFaint
         )
         Spacer(Modifier.height(2.dp))
-        Text("烬读天下 3.40.0 · 阅读界面", fontSize = 11.sp, color = Jin.inkFaint)
+        Text("悦听 3.40.0 · 阅读界面", fontSize = 11.sp, color = Jin.inkFaint)
     }
     Spacer(Modifier.height(8.dp))
 }

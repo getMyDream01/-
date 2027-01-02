@@ -5,14 +5,15 @@
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
 
     <application
-        android:label="烬读天下"
+        android:label="悦听"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher"
         android:usesCleartextTraffic="true"
         android:allowBackup="true"
+        android:largeHeap="true"
         android:theme="@style/AppTheme">
         <activity
-            android:name=".MainActivity"
+            android:name="com.king.novels.MainActivity"
             android:exported="true"
             android:launchMode="singleTask"
             android:configChanges="orientation|screenSize|keyboardHidden|screenLayout">
@@ -21,10 +22,10 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
 
-            <!-- 别的应用点「打开方式」时能列出烬读天下。
+            <!-- 别的应用点「打开方式」时能列出悦听。
                  文件管理器给的 content:// 地址常常没有扩展名，光靠 mime 猜不全，
                  所以这里直接声明 */*（读不了的书我们自己会提示），保证一定出现在列表里 -->
-            <intent-filter android:label="用烬读天下打开">
+            <intent-filter android:label="用悦听打开">
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
@@ -35,7 +36,7 @@
             </intent-filter>
 
             <!-- 少数老式应用只发 file:// 且 mime 为空，用扩展名再兜一层 -->
-            <intent-filter android:label="用烬读天下打开">
+            <intent-filter android:label="用悦听打开">
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
@@ -54,6 +55,8 @@
                 <data android:pathPattern=".*\\.cbz" />
                 <data android:pathPattern=".*\\.html" />
                 <data android:pathPattern=".*\\.htm" />
+                <data android:pathPattern=".*\\.json" />
+                <data android:pathPattern=".*\\.JSON" />
             </intent-filter>
         </activity>
     </application>

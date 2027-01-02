@@ -55,7 +55,7 @@ object Backup {
     /** 返回一句人话结果，直接显示在页面上 */
     fun restore(raw: String): String {
         val f = runCatching { json.decodeFromString<BackupFile>(raw) }.getOrNull()
-            ?: return "这份文件不是烬读天下的备份，或者内容已损坏"
+            ?: return "这份文件不是悦听的备份，或者内容已损坏"
         if (f.books.isEmpty()) return "备份里没有书库清单，没有可恢复的内容"
 
         // 书库：同 id 保留本机的，缺的补进清单（正文在不在本机由打开时自己判断）

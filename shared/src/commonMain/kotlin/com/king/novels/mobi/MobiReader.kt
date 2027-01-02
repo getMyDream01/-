@@ -5,6 +5,7 @@ import com.king.novels.mobi.entities.KF8Header
 import com.king.novels.mobi.entities.MobiEntryHeaders
 import com.king.novels.mobi.entities.MobiHeader
 import com.king.novels.mobi.entities.PalmDocHeader
+import com.king.novels.mobi.utils.readByteArray
 import com.king.novels.mobi.utils.readString
 import com.king.novels.mobi.utils.readUInt16
 import com.king.novels.mobi.utils.readUInt32
@@ -14,11 +15,16 @@ import java.nio.charset.Charset
 
 class MobiReader {
 
-    fun readMobi(data: ByteArray): MobiBook {
-        val pdbFile = PDBFile(data)
+    fun readMobi(data: ByteArray): MobiBook = readMobi(PDBFile.wrap(data))
+
+    fun readMobi(raf: java.io.RandomAccessFile): MobiBook = readMobi(PDBFile.open(raf))
+
+    private fun readMobi(pdbFile: PDBFile): MobiBook {
         val record0 = pdbFile.getRecordData(0)
 
         var mobiEntryHeaders = readMobiEntryHeaders(record0)
+        // 对齐 Lumi KindleProbe/MobiFile：encryption 位（PalmDOC offset 12）非 0 即加密，不做硬解。
+        if (mobiEntryHeaders.palmdoc.encryption != 0) error("加密书籍暂不支持")
         val mobi = mobiEntryHeaders.mobi
         val exth = mobiEntryHeaders.exth
         val resourceStart = mobi.resourceStart
@@ -32,7 +38,9 @@ class MobiReader {
             if (boundary != null && boundary != -1) {
                 try {
                     val buffer = pdbFile.getRecordData(boundary)
-                    mobiEntryHeaders = readMobiEntryHeaders(buffer)
+                    val hybridHeaders = readMobiEntryHeaders(buffer)
+                    if (hybridHeaders.palmdoc.encryption != 0) error("加密书籍暂不支持")
+                    mobiEntryHeaders = hybridHeaders
                     kf8BoundaryOffset = boundary
                     isKF8 = true
                 } catch (e: Exception) {
@@ -51,11 +59,16 @@ class MobiReader {
     private fun readMobiEntryHeaders(buffer: ByteBuffer): MobiEntryHeaders {
         val palmDocHeader = readPalmDocHeader(buffer)
         val mobiHeader = readMobiHeader(buffer)
-        val exth = if (mobiHeader.exthFlag and 0b100_0000 != 0) {
+        val exth = run {
+            // 部分转换器未把 exthFlag 置 0x40 但仍写了 EXTH 段，按 magic 探测，不依赖 flag 位
             buffer.position(mobiHeader.length + 16)
-            readExth(buffer.slice())
-        } else {
-            emptyMap()
+            val magic = buffer.readByteArray(4)
+            if (String(magic) == "EXTH") {
+                buffer.position(mobiHeader.length + 16)
+                readExth(buffer.slice())
+            } else {
+                emptyMap()
+            }
         }
         val kF8Header = if (mobiHeader.version >= 8) {
             readKF8Header(buffer)
@@ -71,9 +84,12 @@ class MobiReader {
         val count = buffer.readUInt32(8)
         var offset = 12
         val map = HashMap<String, Any>()
-        for (i in 0..<count) {
+        // 损坏数据可能把 length 写成 0 或越界：不前移会在这个 for 里空转死循环，加记录数与越界双上限
+        val safeCount = count.coerceIn(0, 1024)
+        for (i in 0..<safeCount) {
             val type = buffer.readUInt32(offset)
             val length = buffer.readUInt32(offset + 4)
+            if (length < 8 || offset + length > buffer.limit()) break
             if (type in exthRecordTypeMap) {
                 val exthRecordType = exthRecordTypeMap[type]!!
                 val name = exthRecordType.name
@@ -132,7 +148,7 @@ class MobiReader {
         val charset: Charset = when (encoding) {
             65001 -> Charsets.UTF_8
             1252 -> Charset.forName("windows-1252")
-            else -> error("unknown charset $encoding")
+            else -> Charset.forName("GB18030")
         }
         val title = content.readString(titleOffset, titleLength, charset)
 

@@ -369,41 +369,45 @@ object Regu {
 
     /** 单处命中不足以认定规则：简介/楔子这类词偶现一次会误判，至少要两处「章节样」匹配 */
     private const val MIN_TOC_MATCHES = 2
-    /** 相邻两处匹配间隔超过该字符数才计数，压住「每行都中」的错误规则 */
-    private const val TOC_MATCH_MIN_GAP = 1000
 
     /**
-     * 从启用规则里挑一条最贴合样本文本的（对齐 Legado selectTxtTocRule）：
-     * 统计每条规则在样本上的章节样命中数，取最多者；并列时低序号优先；不足 2 处返回 null。
+     * 从启用规则里挑一条最贴合样本的规则（对齐 Lumi `TxtTocRuleSelector`）。
+     * 逐行统计章/卷命中，按密度、覆盖率、得分排序；可信阈值：命中≥2 且密度不过高（≤20%，
+     * 或命中≤5 条时 <80%）。无规则达标时退回命中数最多者，避免整本退化成无规则硬切。
      */
     fun pickTocRule(sample: String): TocRule? {
         val rules = tocRules().filter { it.enable && it.rule.isNotBlank() }
         if (rules.isEmpty()) return null
-        var maxNum = MIN_TOC_MATCHES
-        var best: TocRule? = null
-        // 序号大的先参与，命中数相等时由后到的低序号规则覆盖（低序号优先）
-        for (rule in rules.reversed()) {
-            val pattern = runCatching { Regex(rule.rule, RegexOption.MULTILINE) }.getOrNull() ?: continue
-            val num = countChapterLike(pattern, sample)
-            if (num >= maxNum) {
-                maxNum = num
-                best = rule
-            }
-        }
-        return best
-    }
+        val lines = sample.split("\n").map { it.trim() }.filter { it.isNotEmpty() }
+        if (lines.isEmpty()) return null
 
-    private fun countChapterLike(pattern: Regex, sample: String, minGap: Int = TOC_MATCH_MIN_GAP): Int {
-        var start = 0
-        var num = 0
-        for (m in pattern.findAll(sample)) {
-            if (m.value.isEmpty()) continue
-            if (start == 0 || m.range.first - start > minGap) {
-                num++
-                start = m.range.last + 1
+        var best: TocRule? = null
+        var bestScore = Int.MIN_VALUE
+        var bestAccepted = false
+        var fallback: TocRule? = null
+        var fallbackHits = 0
+
+        for (rule in rules) {
+            val chapters = lines.count { matchHead(rule, it) }
+            val volumes = if (rule.volumeRule.isBlank()) 0 else lines.count { matchVolume(rule, it) }
+            val total = chapters + volumes
+            val density = total * 100 / lines.size
+            val firstHit = lines.indexOfFirst {
+                matchHead(rule, it) || (rule.volumeRule.isNotBlank() && matchVolume(rule, it))
+            }
+            val coverage = if (firstHit < 0) 0 else (lines.size - firstHit) * 100 / lines.size
+            val score = chapters * 20 + volumes * 25 + coverage - density * 3
+
+            val accepted = total >= MIN_TOC_MATCHES && (density <= 20 || (total <= 5 && density < 80))
+            if (total > fallbackHits) { fallbackHits = total; fallback = rule }
+
+            if (accepted && (!bestAccepted || score > bestScore)) {
+                bestAccepted = true; best = rule; bestScore = score
+            } else if (!accepted && !bestAccepted && score > bestScore) {
+                best = rule; bestScore = score
             }
         }
-        return num
+        return best ?: fallback
     }
 
     /** 单条规则是否命中某标题行（切章判定用，传入选中的规则） */
@@ -753,6 +757,14 @@ object Regu {
             source = "skywind3000/ECDICT",
             sourceUrl = "https://github.com/b40yd/ECDICT",
             licenseUrl = "https://creativecommons.org/licenses/by/4.0/"
+        ),
+        DictCatalog(
+            "zh-ci", "常用词语", "双字 / 三字常用词释义（第三方整理，仅供学习参考）", "1.0",
+            "https://cdn.jsdelivr.net/gh/getMyDream01/-@main/dict/zh-ci.json",
+            11702322, 209138, "MIT", "zh",
+            source = "pwxcoo/chinese-xinhua",
+            sourceUrl = "https://github.com/pwxcoo/chinese-xinhua",
+            licenseUrl = "https://github.com/pwxcoo/chinese-xinhua/blob/master/LICENSE"
         )
     )
 

@@ -15,6 +15,9 @@ import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import io.ktor.client.engine.HttpClientEngine
 import io.ktor.client.engine.okhttp.OkHttp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.nio.charset.Charset
 
 object AndroidApp {
     lateinit var context: Context
@@ -379,7 +382,7 @@ actual fun ensureGroupFolder(location: String, groupName: String): String? {
 actual fun localizedCompare(a: String, b: String): Int =
     java.text.Collator.getInstance(java.util.Locale.CHINESE).compare(a, b)
 
-/** 别的应用「打开方式 → 烬读天下」递进来的文件，onCreate/onNewIntent 里存这儿 */
+/** 别的应用「打开方式 → 悦听」递进来的文件，onCreate/onNewIntent 里存这儿 */
 object IncomingOpen {
     var uri: String? = null
 
@@ -486,6 +489,22 @@ actual fun unzipEpubText(bytes: ByteArray): Map<String, ByteArray>? = try {
     if (out.isEmpty()) null else out
 } catch (t: Throwable) { null }
 
+actual fun unzipEntry(bytes: ByteArray, name: String): ByteArray? = try {
+    if (name.isBlank()) null
+    else java.util.zip.ZipInputStream(java.io.ByteArrayInputStream(bytes)).use { z ->
+        var e = z.nextEntry
+        val target = name.replace('\\', '/')
+        while (e != null) {
+            if (!e.isDirectory) {
+                val en = e.name.replace('\\', '/')
+                if (en == target || en.endsWith("/$target")) return z.readBytes()
+            }
+            e = z.nextEntry
+        }
+        null
+    }
+} catch (t: Throwable) { null }
+
 actual fun fsWriteBytes(rel: String, bytes: ByteArray): Boolean = try {
     val f = bookFile(rel)
     f.parentFile?.mkdirs()
@@ -498,6 +517,51 @@ actual fun fsReadBytes(rel: String): ByteArray? = try {
     if (f.exists()) f.readBytes() else null
 } catch (t: Throwable) { null }
 
+actual fun fsAbsolutePath(rel: String): String? = runCatching {
+    bookFile(rel).absolutePath
+}.getOrNull()
+
+actual suspend fun downloadUrlToFile(
+    url: String,
+    destRel: String,
+    onProgress: (bytes: Long, total: Long) -> Unit
+): Long? = withContext(Dispatchers.IO) {
+    runCatching {
+        if (url.isBlank()) return@runCatching null
+        val f = bookFile(destRel)
+        f.parentFile?.mkdirs()
+        val conn = (java.net.URL(url).openConnection() as java.net.HttpURLConnection).apply {
+            connectTimeout = 15_000
+            readTimeout = 30_000
+            instanceFollowRedirects = true
+            setRequestProperty("User-Agent", "YueTing-Dict")
+        }
+        conn.connect()
+        if (conn.responseCode !in 200..299) { conn.disconnect(); return@runCatching null }
+        val total = conn.contentLengthLong.takeIf { it > 0 } ?: 0L
+        var written = 0L
+        conn.inputStream.use { input ->
+            java.io.FileOutputStream(f).use { out ->
+                val buf = ByteArray(64 * 1024)
+                while (true) {
+                    val n = input.read(buf)
+                    if (n < 0) break
+                    out.write(buf, 0, n)
+                    written += n
+                    onProgress(written, total)
+                }
+            }
+        }
+        conn.disconnect()
+        written
+    }.getOrNull()
+}
+
+actual fun mobiOpenRandomAccess(rel: String): java.io.RandomAccessFile? = try {
+    val f = bookFile(rel)
+    if (f.exists()) java.io.RandomAccessFile(f, "r") else null
+} catch (t: Throwable) { null }
+
 actual fun decodeBookText(bytes: ByteArray): String {
     if (bytes.isEmpty()) return ""
     if (bytes.size >= 3 && bytes[0] == 0xEF.toByte() && bytes[1] == 0xBB.toByte() && bytes[2] == 0xBF.toByte())
@@ -506,19 +570,50 @@ actual fun decodeBookText(bytes: ByteArray): String {
         return String(bytes, 2, bytes.size - 2, Charsets.UTF_16LE)
     if (bytes.size >= 2 && bytes[0] == 0xFE.toByte() && bytes[1] == 0xFF.toByte())
         return String(bytes, 2, bytes.size - 2, Charsets.UTF_16BE)
+    // 无 BOM 的 UTF-16：按零字节/换行方向统计，对齐 Lumi detectUtf16WithoutBom
+    detectUtf16WithoutBom(bytes)?.let { return String(bytes, it) }
     val strict = runCatching {
         Charsets.UTF_8.newDecoder().decode(java.nio.ByteBuffer.wrap(bytes)).toString()
     }.getOrNull()
     if (strict != null && textScore(strict) > 0.55) return strict.removePrefix("\uFEFF")
     var best = ""
     var bestScore = -1.0
-    for (n in listOf("GB18030", "UTF-16LE", "UTF-16BE", "Big5", "windows-1252")) {
+    for (n in listOf("GB18030", "UTF-16LE", "UTF-16BE", "Big5", "Shift_JIS", "EUC-KR", "windows-1252")) {
         val cs = runCatching { java.nio.charset.Charset.forName(n) }.getOrNull() ?: continue
         val t = runCatching { String(bytes, cs) }.getOrNull() ?: continue
         val sc = textScore(t)
         if (sc > bestScore) { bestScore = sc; best = t }
     }
     return best.removePrefix("\uFEFF")
+}
+
+/** 无 BOM UTF-16 判定：偶/奇位零字节比例与换行方向；都不满足返回 null。 */
+private fun detectUtf16WithoutBom(sample: ByteArray): Charset? {
+    if (sample.size < 4) return null
+    var evenZeros = 0
+    var oddZeros = 0
+    var leNewlines = 0
+    var beNewlines = 0
+    var i = 0
+    while (i + 1 < sample.size) {
+        val first = sample[i].toInt() and 0xFF
+        val second = sample[i + 1].toInt() and 0xFF
+        if (first == 0) evenZeros++
+        if (second == 0) oddZeros++
+        if ((first == 0x0A || first == 0x0D) && second == 0) leNewlines++
+        if (first == 0 && (second == 0x0A || second == 0x0D)) beNewlines++
+        i += 2
+    }
+    val pairs = (sample.size / 2).coerceAtLeast(1)
+    val leSignal = oddZeros.toFloat() / pairs >= 0.20f || (leNewlines >= 2 && beNewlines == 0)
+    val beSignal = evenZeros.toFloat() / pairs >= 0.20f || (beNewlines >= 2 && leNewlines == 0)
+    return when {
+        leSignal && oddZeros > evenZeros * 2 -> Charsets.UTF_16LE
+        beSignal && evenZeros > oddZeros * 2 -> Charsets.UTF_16BE
+        leNewlines >= 2 && beNewlines == 0 -> Charsets.UTF_16LE
+        beNewlines >= 2 && leNewlines == 0 -> Charsets.UTF_16BE
+        else -> null
+    }
 }
 
 /** 一段文本"像不像正常中文"：常用汉字、ASCII、全角标点加分，控制符、生僻区、替换符扣分 */
@@ -1072,7 +1167,7 @@ actual fun savePublicText(name: String, text: String): Boolean = runCatching {
  * 闪退看不见 logcat，就把栈落盘（Log.kt 里的 Crash）连同启动痕迹、运行时日志一起存下来，
  * 下次启动会先挂在「上次没启动成功」页面上，原因直接摆在眼前。
  */
-private fun installCrashCatcher() {
+fun attachCrashCatcher() {
     val prev = Thread.getDefaultUncaughtExceptionHandler()
     Thread.setDefaultUncaughtExceptionHandler { t, e ->
         val where = "thread=${t.name} sdk=${android.os.Build.VERSION.SDK_INT}"
@@ -1157,94 +1252,3 @@ actual object Prefs {
     actual fun get(key: String, def: String): String = sp().getString(key, def) ?: def
     actual fun put(key: String, value: String) { sp().edit().putString(key, value).apply() }
 }
-
-class MainActivity : ComponentActivity() {
-    override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
-        AndroidApp.context = applicationContext
-        AndroidApp.activity = this
-        Boot.begin("onCreate")
-        installCrashCatcher()
-        // 「打开方式 → 烬读天下」送进来的文件，先记下来，Compose 那边起来再取
-        runCatching {
-            if (intent?.action == android.content.Intent.ACTION_VIEW) {
-                IncomingOpen.push(intent.data?.toString())
-                AppLog.i("open", "onCreate 外部打开 ${intent.data}")
-            }
-        }
-        ThemeImagePicker.register(this)
-        BookTextPicker.register(this)
-        CoverImagePicker.register(this)
-        FontFilePicker.register(this)
-        TextWriter.register(this)
-        BookFolderScan.register(this)
-        AudioPicker.register(this)
-        // 全局铺满：窗口不替系统栏留位，标题栏/状态栏区域直接由页面自己画
-        try {
-            val clear = android.graphics.Color.TRANSPARENT
-            enableEdgeToEdge(
-                statusBarStyle = SystemBarStyle.auto(clear, clear),
-                navigationBarStyle = SystemBarStyle.auto(clear, clear)
-            )
-            AppLog.i("edge", "onCreate enableEdgeToEdge ok")
-        } catch (t: Throwable) {
-            AppLog.i("edge", "onCreate 失败 ${t.message}")
-        }
-        setContent { CrashAware { AppRoot() } }
-        // 启动时按上次地址自动连一次
-        val saved = Prefs.get("serverUrl", Api.baseUrl)
-        Api.baseUrl = saved
-        // 「更多」里那组屏幕设置在启动时生效
-        setScreenOrientation(Prefs.get("screenOrientation", "跟随系统"))
-        keepScreenOn(Prefs.get("screenTimeout", "true").toBoolean())
-        setSystemBars(
-            Prefs.get("hideStatusBar", "false").toBoolean(),
-            Prefs.get("hideNavBar", "false").toBoolean()
-        )
-        setDisplayCompat(
-            Prefs.get("fillCutout", "false").toBoolean(),
-            Prefs.get("expandCutout", "false").toBoolean(),
-            Prefs.get("optOutEdge", "false").toBoolean()
-        )
-        // 关于页要显示真实版本号：装一次写一次，别在 UI 里写死
-        val verName = runCatching {
-            packageManager.getPackageInfo(packageName, 0).versionName ?: ""
-        }.getOrDefault("")
-        Prefs.put("appVersion", verName)
-        AppLog.i(
-            "app",
-            "启动 $verName sdk=${android.os.Build.VERSION.SDK_INT} " +
-                "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL} 服务=$saved"
-        )
-    }
-
-    // App 已经开着的时候又从这个应用点「打开方式」：直接记下新 uri
-    override fun onNewIntent(intent: android.content.Intent) {
-        super.onNewIntent(intent)
-        runCatching {
-            if (intent.action == android.content.Intent.ACTION_VIEW) {
-                IncomingOpen.push(intent.data?.toString())
-                AppLog.i("open", "onNewIntent 外部打开 ${intent.data}")
-            }
-        }
-    }
-
-    // 音量键翻页：只有阅读页注册了回调、并且「音量键翻页」开着的时候才吃掉按键，
-    // 别的地方音量键照旧调音量
-    override fun onKeyDown(keyCode: Int, event: android.view.KeyEvent?): Boolean {
-        val h = HardKeys.onTurn
-        if (h != null && !HardKeys.letSystemHandle && Prefs.get("volumeTurn", "true").toBoolean()) {
-            when (keyCode) {
-                android.view.KeyEvent.KEYCODE_VOLUME_UP -> {
-                    AppLog.i("key", "音量上 → 上一页"); h(-1); return true
-                }
-                android.view.KeyEvent.KEYCODE_VOLUME_DOWN -> {
-                    AppLog.i("key", "音量下 → 下一页"); h(1); return true
-                }
-            }
-        }
-        return super.onKeyDown(keyCode, event)
-    }
-}
-
-

@@ -464,15 +464,15 @@
     - 条3 书架一级下拉菜单 + 二级纸 Surface 两处写死色 `0xFF23201C/0xFFFDF8EE` → `Jin.card`，弹窗卡面与其余弹窗对齐。
     - 条9 页眉页脚书名/章节截断到 15 字：分页 `slotText`（Paged.kt）、卷轴 `ScrollHeaderFooterCanvas.put`（Reader.kt）书名/章节 `.take(15)`。
     - 上轮遗留① 顶栏离屏采样已禁用：`Md3.TopBarGlass` 移除自研 drawLayer 节点级高斯模糊 + Offscreen 采样分支，只留纸色半透明渐隐薄面；消除外观页预览手机被录成的灰红羽化雾团，同时去掉该链路 RenderThread SIGSEGV 风险。`backdrop` 参数暂留未用（warning）。
-    - 条11 封面去圆角（非 3D 链）：`NovelCover`（2549/4010/4069 小封面）、详情头 96×133 封面的 clip/shadow 圆角 4dp → 0dp；3D 桌面 `BookCell3D/NovelCoverFace` 属保留不动链，4dp 圆角未改。
+    - 条11 封面去圆角（非 3D 链）：`NovelCover`（2549/4010/4069 小封面）、详情头 96×133 封面的 clip/shadow 圆角 4dp → 0dp；3D 桌面 `BookCell3D/NovelCoverFace` 属保留不动链，4dp 圆角未改。**2027-01-02 补齐遗漏封面**：听书页 `CoverBox`、书籍信息弹窗 64×88 小封面、书架网格格边框、选书封面卡（背景+边框+图三层 12dp）、占位 `BookFace`/`BookCover` 圆角一并 → 0dp；音乐列表耳机图标底 8dp 非封面，保留。
   - **剩余待办（需真机/深色对照或架构改动，未盲改）**：
     - 条2 进书架转圈、卡顿掉帧：经验记录 `scan-folder-walk-blocks-main-thread`，SAF 目录多轮 DocumentsContract cursor 遍历疑仍在主线程；需挪后台 Thread，结果主线程 Handler 回填（同授权刷新链路）。
     - 条4 字典：要求当页直出选中词翻译、去掉下载/安装词库入口。现状 `MineExtra.MineDictBody`（在线外链卡 + 已下载词库分区 + 我的词条）+ 长按 `lookupWord` 直跳系统 PROCESS_TEXT/网页词典，未先查本地词库 `Regu.lookupIn`；本地命中需字符选区 charIndex，随选字行模型改造一并接。涉及 Regu 词库打包/导入/删除链路裁剪。
-    - 条5 听书胶囊封面 + 全屏按钮一镜到底：胶囊 `TtsMiniBar`（Reader.kt 1180）→ 全屏 `ListenPage`；共享元素需两端同处一个 `SharedTransitionLayout` 包裹的 AnimatedContent 切换期同时组合（见 F3 根因），当前胶囊是浮层、未挂 sharedBounds。
-    - 条6 长按放大镜位置偏上约 3 行字：放大镜/选中卡锚点坐标需按手指落点 y 修正（现偏移约三行行高），定位在 Paged/Reader 长按起选坐标换算。
+    - 条5 听书胶囊封面 + 全屏按钮一镜到底：**已挂两端 key、scope 补齐（第七轮）**，见第七轮 B 条；飞行目视待真机复核。
+    - 条6 长按放大镜位置偏上约 3 行字：**行号判定已改最近中线对称分界（第七轮 A）**，模拟器 1:1 对齐；系统放大镜上浮偏移与最终落点仍需真机长按复核。
     - 条7 月亮：已删 `Reader.kt` 亮度行左端空回调 `LightMode` 占位钮（废弃残留）；底部工具行「夜间」`DarkMode/LightMode` 功能钮（切阅读日夜纸，1582）保留，是否一并移除待用户确认——删则阅读页失去主题切换入口。
     - 条8 选中文字点朗读胶囊不触发：选中卡 `act(VolumeUp)` 调 `Read.start(...)`，模拟器无系统 TTS 引擎本就退 `Read.note`；需真机核对 Read.start 成功后 `Read.on` 状态是否驱动 `TtsMiniBar` 显隐，以及是否应从选中词/句起播。
-    - 条10 目录深色对比低：目录/书签/搜索浮层夜间背景 `Jin.card`(0x211E1B) 偏棕、文字 nightInk(0xC9BFB0) 偏暖灰；用户要求黑底白字。需在深色下对照定背景（夜纸 paper / 纯黑）与文字提亮值，避免全站 Jin 槽误改。
+    - 条10 目录深色对比低：**已落地（2027-01-02）**——阅读页全部浮层背景（目录/书签/搜索/段评/听书设置/链接/字典卡）由全站 `Jin.card`(0x211E1B 暖棕) 改为跟随阅读纸色 `paper`，夜间深底 + 纸样墨浅字，不再压暖棕卡底；`ReaderChaptersPanel` 入参加 `paper` 形参。模拟器夜纸目录目视：深底浅字、当前章朱砂红+在读红，对比清晰。书签/搜索与目录共用同一 `SheetShell/MdSheet` 骨架和同一传入配色，同源达标。
     - 条12 书架玻璃围栏重构为高斯模糊玻璃：现有 `FrostGlass` 深棕背板 + 木托装饰；离屏 backdrop 采样模糊在本版 Compose 有 SIGSEGV 硬约束（见经验记录），真磨砂待 Compose 1.12/Haze 2.x；当前只能在薄色面 + 细边界内逼近玻璃感，勿再挂离屏 drawLayer 采样。
   - 本轮 debug dex 复测（dexdump，未 R8）：WARN≥250 **0**；ALERT 200–249 **1**（ReaderScreen 226，既有基线）；Watch 自家项均 <193（BookGrid lambda 192 / LibScreen 191），未越 200 线。
   - 出包状态：本轮未打 release；待剩余条目逐项落地或用户确认后统一 R8 minify 出包。
@@ -487,9 +487,9 @@
   - **剩余待办（需真机 / 对照或状态机改动，未盲改）**：
     - 卡顿：授权文件夹点击 / 进书架刷新掉帧。`BookFolderScan.walk` 已在 `scanAsync` 后台线程；仍需 profiler 确认 `Library.refresh()`/`asNovels()`/封面重组是否在主线程重排，对照 Lumi 渐进填充。
     - 选中朗读不弹胶囊：三处选中卡朗读链路不一致——分页 1672 / 卷轴 1806 走 `Read.speakOnce(text)`（只读选中段、不置 `Read.on`，故不弹胶囊）；卷轴 1921 走 `Read.start`（整本连读、置 on 弹胶囊）。要让选中段朗读也出胶囊，需给 `speakOnce` 补传 bookId/title/chapter 并在成功时轻量置 on，念完自动收；状态机改动 + 真机 TTS 对照。
-    - 胶囊→全屏一镜到底（条5）：`TtsMiniBar` 未挂 `sharedBookCover`，两端需同处一个 AnimatedContent 切换期同时存活。
+    - 胶囊→全屏一镜到底（条5）：两端 key/scope 已补齐（第七轮 B），飞行目视待真机复核。
     - 长按放大镜锚点偏上约三行（条6）。
-    - 目录/书签/搜索浮层深色黑底白字对比（条10）。
+    - 目录/书签/搜索浮层深色黑底白字对比（条10）：已落地，见第三轮条10。
     - 书架玻璃围栏重构为高斯模糊（条12）：离屏 backdrop 采样有 SIGSEGV 硬约束，真磨砂待 Compose 1.12/Haze 2.x。
     - 字典（条4）：用户拍板走 **Lumi 式离线词包下载**，不是 legado 在线规则。范例对照结论见下「字典离线词包方案」。
   - 本轮 debug dex 复测：WARN 0；ALERT 1（ReaderScreen 226 基线）；自家 Watch 最高 BookGrid 192 / LibScreen 191 / ScanSheet 168，未越 200 线。
@@ -561,4 +561,324 @@
     - 编译 `:androidApp:compileDebugKotlin` 通过；本轮未出包，release R8 待出包指令；出包前 dexdump 复测寄存器。
     - 注：git 本地未走系统代理（127.0.0.1:10808），已给本仓库配 `http.proxy/https.proxy`；push 凭证走 Windows 凭据管理器。
 
+---
 
+- [~] **第七轮：放大镜锚点对齐 + 胶囊↔全屏封面共享元素（2027-01-02，debug 编译通过、装机无崩溃，未出包）**
+  口径：功能/业务链路不改，只做 UI/交互与挂载；dock、3D 链、阅读 Canvas 翻页不动。
+  - [x] **A 条6 长按放大镜锚点（行号判定）**：`tkAt`（Paged.kt 561）行号判定由不对称窗口（上探 lineH*0.15、下探 1.15，易把行盒下半手指判到上行）改为**按每行中线找最近行**（对称分界，center = top + lineH*0.5，取距离最小）；char 命中仍走 `getOffsetForPosition` 字形框。模拟器夜纸像素投影复测：180→0、270→1、360→2、450→3、540→4、630→5、720→6，1:1 连续对齐实测行中心，仅 900 边界差 1 行。系统放大镜悬浮窗与抬手弹卡 adb 自动化抓不到，**放大镜上浮偏移与最终落点仍需真机长按复核**。
+  - [~] **B 条5 胶囊封面 ↔ 全屏听书页一镜到底**：
+    - 根因：`sharedBookCover` 读 `LocalAppSharedScope/LocalAppAnimatedScope`；旧 `ListenPage` 挂在 AppRoot 层（MobileShell 之外），既不在 `AppBody` 的 `SharedTransitionLayout` 内，也无 `AnimatedVisibilityScope`，挂 modifier 会因 scope 为 null 直接 `return this` 不生效。
+    - 改造：删掉 AppRoot 内旧 `if(ListenUi.open) ListenPage(...)`；移入 `AppBody` 内、`AnimatedContent` 之后、`SharedTransitionLayout` 作用域内，用 `AnimatedVisibility(visible=ListenUi.open, fadeIn 220 / fadeOut 160)` 包裹，content 内 `CompositionLocalProvider(LocalAppAnimatedScope provides this)` 下发作用域。
+    - 两端挂同 key `cover:<bookId>`：胶囊封面 `MiniTtsCover`（Reader.kt 1312）加 `.sharedBookCover(bookId)`；全屏 `CoverBox`（ListenPage.kt 225）加 `.sharedBookCover(Read.bookId)`；`resizeMode=scaleToBounds(Fit,Center)`，`boundsTransform=CoverBoundsTransform`（spring damping 0.8 / stiffness 70）。
+    - 编译 `:androidApp:compileDebugKotlin` 通过；装机 emulator-5554 起播朗读后胶囊正常出现，logcat 无 com.king.novels 崩溃 / VerifyError / SharedTransition 异常。
+    - **未完成目视确认**：自动化点 Compose 小钮（全屏钮 34dp、无语义节点）受胶囊 3 秒自动收起、chrome 避让上移、展开动画干扰，两次 tap 未稳定命中 ↗ 钮（未打「迷你条点展开 → 全屏听书」日志），全屏 ListenPage 是否弹出、封面飞行中段/返回反向过渡尚未在模拟器看到。**待真机手指点胶囊 ↗ 复核**：① 全屏页正常进入不崩；② 胶囊封面飞到全屏封面位形、弹簧弧线；③ 返回胶囊反向过渡；④ 两端 key 配对无残留占位。
+  - 编译：`:androidApp:compileDebugKotlin` 退出码 0；本轮未出 release，R8 minify 待出包指令；出包前 dexdump 复测寄存器。本轮源码改动尚未 git 提交推送。
+
+### 出包（2027-01-02，R8 release）
+- 产物：`dist/悦听-3.42.23-a230.apk`，versionCode 230 / versionName 3.42.23，minSdk 26 / targetSdk 35，release 复用 debug.keystore 签名（可直接装机）；R8 minify + shrinkResources，23.05MB（23,050,983 字节）。
+- 寄存器复测（release dex，dexdump）：WARN≥250 **0**、ALERT 200–249 **0**；Watch 151–199 **24**，全为 material3 框架内部（ColorScheme/TonalPalette/TextField），无自家高寄存器方法。
+- 装机复测（emulator-5554，`install -r` Success）：冷启动书架渲染正常（两本书封面 + 添加格 + dock 四键）；点开书进阅读页夜纸正文、页眉「第二章」、页脚 1/4 100% 正常；logcat 无 FATAL/AndroidRuntime/VerifyError/类拒绝。
+- dist 仅留最近 5 个：a230 / a229 / a228 / a74 / a73；最旧 a72 已清。
+- 注：本轮源码改动（第七轮 A/B + 第三~六轮累积）打包前尚未 git 提交推送。
+
+---
+
+- [~] **第八轮：胶囊去共享、书架封面共享动画修穿模 + 整本书起飞（2027-01-02，debug 编译通过、装机无崩，未出 release）**
+  口径：对照真机截图 + 用户视频；功能/业务链路不改，只做 UI/交互与共享元素挂载。
+  - [x] **听书胶囊回退共享动画**：撤掉胶囊封面 ↔ 全屏听书页封面的共享元素 key（Reader.kt `MiniTtsCover`、ListenPage.kt `CoverBox`、App.kt ListenPage 块的 scope Provider 一并移除）；胶囊展开态去掉书名/副标题两行，只留封面 + 暂停/关闭/全屏钮。全屏听书页维持淡入淡出叠层。
+  - [x] **dock 标签字号**：底部 MdNavBar 标签 11sp/12sp lineHeight → **12sp / 13sp**（用户拍板）。
+  - [x] **书架顶栏边距**：`LibTopRow` 横向边距 16dp → **20dp**，对齐列表 `horizontal=20dp`，搜索/⋮ 不再贴边；「编辑」钮随列表 20dp 内边距，未另调。
+  - [x] **修穿模（返回归位）**：根因是离开书架（详情/阅读页）后 `LibraryPage` 退出组合，`rememberScrollState` 归 0，返回列表重建滚回顶部，共享封面飞回第一个格子。新增 `object ShelfState { scroll, lastId }` 跨组合存活；进详情/阅读页两条出口在 LibScreen 作用域记录 `scrollState.value`，列表重建后 `LaunchedEffect(Unit)` 按偏移 `scrollTo` 恢复，让封面落回原格。
+  - [x] **整本书一起飞**：共享节点从「正面封面 Box」上移到 `BookCell3D` 最外层 `Box(fillMaxSize).sharedBookCover(b.id)`，顶面 + 书脊侧面 + 正面作为一个整体参与 `sharedBounds` 插值，不再像贴纸脱开；详情端 `DetailHead`、阅读页 `ReaderCoverLayer` 挂载不变。
+  - **待真机复核（模拟器自动化抓不到共享飞行帧与封面点击区）**：
+    1. 书架→详情/阅读页：整本书（含书脊顶面）一起起飞、位形插值自然，退出时书架原位淡出；
+    2. 快速返回不再飞回第一个格子、无穿模错位；
+    3. 用户提的「先向上弹出书架玻璃高度再起飞」预抬起动线本轮未单独做（当前 spring boundsTransform 直接书架位形→详情位形），真机看整体效果后再定要不要加预抬动效；
+    4. 胶囊展开态无书名后，按钮排布/间距目视复核。
+  - 编译：`:androidApp:compileDebugKotlin` 退出码 0；debug 装机 emulator-5554 Success，进程存活，书架/封面预热日志正常，logcat 无 FATAL/VerifyError/共享元素异常。本轮未出 release，源码尚未 git 提交推送。
+
+### 第八轮续：听书胶囊可拖拽 + 中线吸附（2027-01-02）
+  - [x] **胶囊跟随手指拖动**：`TtsMiniBar` 由固定贴左改为绝对定位（外层 `Box.fillMaxSize` 记父宽高，内层 `Row` 用 `offset{IntOffset(posX,posY)}`）；`detectDragGestures` 的 onDrag 实时更新 posX/posY，clamp 在父尺寸内；垂直位置松手后保持。
+  - [x] **松手按 50% 中线吸附**：onDragEnd 按胶囊中心 x 与父宽一半比较，< 中线吸左（margin 12dp），≥ 中线吸右（父宽 − 胶囊宽 − 12dp）；吸附动画在协程内局部 `Animatable` 跑 tween 180（拖拽回调非挂起上下文，不能直接调 snapTo/animateTo）。chrome 呼出避让：胶囊沉到底部底线以下时拉回避让线（bottomPad 224/24dp）。
+  - 模拟器复测：起朗读后胶囊半隐圆出现；swipe 拖到右侧松手，胶囊吸附到右缘；反向吸附代码对称（模拟器第二次 swipe 起点落在圆外未拖回，待真机复核左右双向手感）。
+  - 待办（下一批）：字典页顶部空隙修复；第二个「下载词包」弹窗样式优化。
+
+### 第八轮续二：字典页顶部空隙 + 下载词包弹窗（2027-01-02，debug 编译通过、装机复核无崩）
+  - [x] **顶部空隙**：`MineSubPage` 内容 Column 顶部 padding 56dp → **48dp**（对齐顶栏实高 barH 48dp），首块内容上移、副标题与首块卡片之间多余留白收紧；此改动作用于所有 MineSub 子页（书签/历史/规则/主题等），统一受益，桌面端 30dp 不变。
+  - [x] **下载词包弹窗样式**：`MineDictBody` 英汉/汉语常用词确认框原先用 `MdDialogSurface` 且内容贴边（组件无内边距）。重排为：外层 Column `padding(horizontal=22, vertical=18)`；标题「下载词包」19sp Medium → 词条名 16sp Medium → 描述 13sp inkSoft → 大小/来源/许可 12sp 信息块（spacedBy 5dp，来源 ember、其余 faint）→ 底部 End 对齐取消/下载。未改通用 `MdDialogSurface`（16 处调用点部分自带 padding，统一加会双重留白），仅优化本弹窗。
+  - 复核：emulator-5554 装机 Success，弹窗弹出/取消关闭均无 FATAL/VerifyError；背景字典页布局正常。
+  - 待真机复核：其余子页顶部上移 8dp 后观感；弹窗内边距与按钮间距在真机上的观感。
+
+### 第九轮：取词字典 / 工具条 / 开关 / 自动翻页 / 一镜到底（2027-01-02 开工，未出 release）
+  用户一批六条，按易→难：
+  - [x] **② 删工具条日夜切换钮**：阅读页底栏「白天/夜间」ToolBtn 已移除；ReaderBottomBar 的 onTheme 形参与传参、LightMode/DarkMode import 一并清理。ReaderScreen.onTheme 链路暂留（App 仍传）。工具条现为 目录/听书/自动翻页/设置/书签。
+  - [x] **③ 关闭态开关只剩灰圆球**：未传 colors 的 Switch 统一补配色——App.kt 抽 `@Composable appSwitchColors()`（关闭态轨道 ink 0.12 浅底），覆盖默认封面弹窗/深色状态栏/自定义字体三处；UiCommon.SettingSwitch 按 theme 取 ember + ink 0.12 轨道。编译通过，浅色页开关轨道待真机复核。
+  - [x] **④ 自动翻页独立控制入口**：工具条加「自动翻页」钮（SkipNext 图标，开启态高亮）；新增 `AutoTurnSheet` 底部弹层（开关 + 翻页间隔 2..20s 滑块），ReaderScreen 加 onSettingsChange 透传，App 层挂接。模拟器面板弹出正常；开关点击热区坐标待真机精确复核。
+
+  - [~] **① 取词字典只查首字（部分落地，词包待打包）**：长按选中词语/一段话后点字典，只翻译第一个字。静态链路已核：selText 跨行提取完整段、三处 onDict 都传完整 w、lookupLocal 整段精确→lookupIn 最长优先、lookupWord 在线兜底传完整段，未见代码截字。根因是现有 zh-common 多字词覆盖极低（双字词仅 10 条、三字 590，主体 4 字成语），常用双字词未收录后 lookupIn 退到单字兜底。
+    - **新规则（已落地，编译通过）**：选中文字 >4 字不再自动翻译整段——`ReaderHolder.lookupOrAsk` 判长度，≤4 字走现有 `runLookup`（本地命中弹释义卡，未命中在线兜底）；>4 字开 `ManualDictDialog`，预填整段、可编辑输入框，用户自己输要查的词再点「查词」。三处 onDict（翻页动作卡/标题卡/卷轴卡）统一改走 `h.lookupOrAsk(w)`；新组件 `ManualDictDialog` 挂在 dictCard 旁。
+    - **补词库（chinese-xinhua，待打包）**：已拉 `tools/dict/src/ci.json`（26.1MB，MIT，字段 `ci`/`explanation`）。统计见 `tools/dict/stat_ci.py`：原始 264434 条、去重 264374、空释义 28；词长 单字332/双字210817/三字23645/四字25215/≥5 约3300；全量紧凑成品 22.0MB、双字词 15.2MB、双+三字 17.95MB。文言小说样本命中 26/43（县城/海湾/要塞/蓬莱/外国/通商/事务/德化/农事/狱讼/香客/商贩/西洋/东洋/耳目/孔庙/衙门/栅栏/大鼓/铜锣/行人/水手/月色等），未中多为人名与现代白话词。注意：ci.json 无词频字段，只能按长度+释义质量粗筛；单字已有 mapull 包不重复；数据源自网络抓取、仓库 MIT 声明但原始版权存疑，App 内需标注第三方内容仅供学习参考。
+    - [x] 筛词转格式：convert_dict.py 加 `zh-ci` 解析（ci/explanation）+ `--max-len/--min-mean/--max-mean/--exclude-old` 过滤。成品 `dict/zh-ci.json`：209,138 条 / 11,702,322 字节（11.16MB），双+三字、释义 2~40 字、剔除现有 zh-common 已有词。已推送 GitHub main 并核验 jsDelivr 生效（11.70MB、内容一致）；`Regu.dictCatalog()` 新增 `zh-ci`「常用词语」条目（MIT，来源 pwxcoo/chinese-xinhua，标注第三方仅供学习）。
+    - [ ] 真机复核：≤4 字查词返回完整词；>4 字弹输入框、可编辑查词；新 ci 包在真机网络可达环境安装后双字词命中（模拟器 jsDelivr 不通，无法本地复现下载）。
+  - [ ] **⑤ 一镜到底点击即起飞**：点封面后动画有一顿延迟才开始；排查 AnimatedContent 预热 / sharedBounds 弹簧起步延迟，做到点击即动。
+  - [x] **⑤ 一镜到底点击即起飞（路线 A 已落地，待真机观感复核）**：位形弹簧(stiffness 70)改为 500ms FastOutSlowIn tween，起步即动；`App.kt` `CoverBoundsTransform`。注：目标节点首帧组合注册前的短暂停顿属官方 sharedTransition 机制，路线 A 未彻底消除；若真机仍明显顿，再评估路线 B 自建状态机点击即启动窗口动画。
+  - [x] **⑥ 中途封面转阅读页渐显（路线 A 已落地，待真机观感复核）**：`Reader.kt` `ReaderCoverLayer` 进入方向按 Lumi 公式 `coverFade`（0.30 阶段 / 0.16 交叉窗）交叉淡出封面；阅读层延后 140ms、300ms FastOutSlowIn 0→1 渐显（`App.kt` Reader 分支），与封面交叉，不再一张封面图一路放大到底。退出方向封面保持可见缩回格位。**未做**：Lumi 阅读页快照位图（PixelCopy 抓帧 + 身份指纹 + 内存/磁盘缓存），首次进入阅读层首帧仍是载入态；若真机要求中途用页面快照过渡，再按路线 B 补 `ReaderOpeningSnapshotStore`。
+  - **debug 自测（模拟器 2027-01-02）**：进入阅读页正文/排版正常，退出封面归位书架正常；进入交叉淡出的中间态单帧截图未抓到，动态观感待真机复核。退出缩回过程顶部短暂残留阅读页顶栏（阅读层 fadeOut 与封面缩回并行），属打磨项，待真机观感一起定。已知取舍：首章加载期间阅读层显示载入转圈，模拟器首章解析偏慢。
+    - **Lumi 方案调研（2027-01-02）**：整套=自建状态机 `BookReaderTransitionState`（Library/Opening/ReaderLoading/Ready/Reader/Closing）+ 覆盖层 `BookHeroWindowOverlay`（自画移动窗口、二次贝塞尔弧线位形、窗口裁剪、封面 crossfade 0.30 阶段/0.16 交叉淡入）+ 锚点注册 + 阅读页快照位图（PixelCopy 抓帧、身份指纹、内存+磁盘缓存 `ReaderOpeningSnapshotStore`，退出/再进入用快照代替空白纸面）。纯 Android，依赖 coil AsyncImage / RenderEffect / PixelCopy。NovelDesk 现状：官方 `SharedTransitionLayout`+`sharedBounds`，三处挂 key `cover:<id>`，`ReaderCoverLayer` 全屏封面位图一路放大；弹簧 stiffness 70。移植两条路线：A 现有框架内叠 crossfade（低风险，封面 30% 淡出+阅读层渐显+位形改 tween 点击即起）；B 整套搬 Lumi 状态机+快照（工作量大，PixelCopy/RenderEffect 下沉 androidMain，注意寄存器/VerifyError）。口径待用户确认。
+    - **附带问题（封面/目录丢失，待样本确认）**：模拟器两本 loc_1798805176493(abandoned.azw3, 50 条)、loc_1798805226380(digong.mobi, 323 条) 目录索引均在 index.json，未发现丢条目；azw3 首页为版权信息纯文字、无内嵌封面图。需用户指出具体哪本书首页封面/目录缺失，再定位 mobi/azw3 图片段与 NCX 链路。
+  - [~] **KF6 mobi 目录缺条目（样本《尘缘 - 烟雨江南_15.mobi》，2027-01-02 落地 Lumi 式兜底切章，待装机验证）**：样本 KF6，4.5MB 解压正文，95 个 `<mbp:pagebreak/>`，无 h1-h6、无 sent/section；目录为开头 5 个 `<a filepos>` 卷级链接。**对照 Lumi `MobiParser`/`MobiRawml`**：KF6 不解析内嵌 INDX/NCX，直接按正文 pagebreak 边界切章（再 h1-h6，再整章），标题取首段 h1-h6。
+    - 根因：我方 `MobiBook.getNCX()` 末行 `filter { it.headingLevel == 0 }`，该 mobi INDX 条目 level 缺填 → headingLevel 为 null 被整批滤光；`KF6Book.processNCX` 又对 `item.offset!!` 非空断言，缺失即 NPE 被 `MobiExtract.extract` 的 runCatching 吞成 null，目录骨架整条丢失，兜底 `splitByHeadings` 无 h 标签返回 null。
+    - 落地改动：① `KF6Book.processNCX` 包 runCatching，NCX 空/异常时回退用已按 pagebreak 切好的 `sections` 逐段包成 TOC（label 留空），offset 缺失不再断言 NPE；② `MobiExtract.buildOut` 识别兜底目录（label 全空）不再补卷首，`extractTitle` 从段内按 h1-h6 → 居中 `<p align=center>` → 首个 `<b>` 提取标题，取不到再「第 N 节」；③ `MobiExtract` 临时调试日志已回退。
+    - 待办/风险：工程 decodeAny 的 codePage 需正确解码中文（探针 GBK/UTF-8 双重编码乱码，留装机核对）；开头目录页（段0，5 条锚点）与卷级页（卷一/卷二…）正文残留链接文字，`isTocScaffold` 仅滤 ≤20 字「目录」，这两段暂未自动剔除，装机看正文残留后再定净化规则。
+    - 2027-01-02 打包：shared/androidApp 编译绿色，`dist/悦听-3.42.23-debug.apk`（38.85MB）已含本改动；parseTocMobi 与 fromMobi 共用 `MobiExtract.extract`，改动在主入库路径上。本机模拟器 AMD host GPU 崩溃（emu-crash ColorBuffer 956），adb 无法连接，未能自验，需装机核对目录条目数与中文解码。
+    - 2027-01-02 二轮（a230-debug）：对照 Lumi `MobiRawml.chapterFragment` 加 `MobiExtract.cleanRawml`——剥 head/guide/reference/pagebreak 标签，剥离带 filepos 的内部锚点标签（只留文本，避免正文残留蓝色下划线超链接；脚注/段评 href 锚点保留）。`Local.kt` chapter 日志增强：dump html 前 120 字符、paras 图片 rels、link 非空 run 列表，供真机定位链接来源与图片取流断点。打包 `dist/悦听-3.42.23-a230-debug.apk`（41.09MB），编译绿色。仍待真机日志确认：侧边目录条目标题是否正常、正文 5 条锚点是否已变普通文本、图片 rels/取流成功与否。
+  - [x] **多图 mobi 分页模式正文插图丢失（2027-01-02 根治，模拟器验证通过）**：样本《涅朵奇卡：一个女人的一生》niedotchka.mobi（KF6，8 张 RGB JPEG，img 用 `recindex="0000x"` 十进制编号）。**根因**：分页模式 `Paged.kt layoutChapter` 只用 `ch.body` 纯文本 `paragraphsOf` 切段排版，完全没消费 `ch.paras` 里的 `ImagePara`，图片段在分页排版阶段被整体丢弃；卷轴模式 `Reader.kt ContinuousReader` 走 `ReaderBodyImage` 能渲染 ImagePara。
+    - 落地改动（Paged.kt / App.kt）：① RPage 加 `images: List<PageImage>(rel/top/height)`，私有 `FlowItem`(Text/Block) 混排；`layoutChapter` 优先遍历 `ch.paras`（TextPara 走 measure 换行、ImagePara 作图片块），paras 空回退 `paragraphsOf(body)`；块高封顶 320dp。② `renderPageBitmap` 补 bookId 入参，遍历 `page.images` 经 `cachedImage`（`Library.chapterImage` 取字节 → `decodeImageBytes(1080)`，LRU 16 张，键 `bookId|rel`）解码，按位图比例 Fit 居中 `drawImage`，不拉伸；图片块不进文字选区/划线反查（tkAt/selRects 仍只遍历 lines）。③ 清缓存两处同步 `PageImages.clear()`。
+    - 修掉的排版重叠 bug：图片块后 `curLines` 仍为空，下一行文字按空表把 `top` 重置为 0，与图片块纵向重叠；改为 `top = used`，换页判断放宽为 `used > 0f`。
+    - 验证（emulator-5554 debug 包）：分页模式版权页酒馆图、竖长窗前女子图均独占一块、上下文字正常接排不遮挡；后翻纯文字页满版正常、无异常空白/重叠，5/34 页码正常，无崩溃。
+    - 遗留（真机观感再定）：图片块当前按 320dp 固定块高预留、渲染 Fit 居中，竖长/横宽图可能留白偏大；若观感不佳再按解码后真实比例回填块高（涉分页二次排版）。
+
+
+
+  - [x] **四轮：目录锚点可点 / 删错的深浅钮 / 删自动翻页+开关轮廓 / 首行缩进（2027-01-02，a230-debug 待真机复核）**
+    - [x] **① 正文目录页章节条目可点跳章**：样本 mobi 目录锚点是裸属性 `<a filepos=0000001517>`（无 href）。`RichParser.android.kt` descendInline 的 `a` 标签补认 `filepos` 属性，归一成 `filepos:<十进制>` 存进 RichRun.link；`MobiExtract.cleanRawml` 不再剥 filepos 锚点标签（上一轮剥成纯文本，锚点信息丢了）；`Out` 新增 `hrefs: List<String>` 与 chapters 一一对应；`Local.mobiChapterIndexByHref(id, href)` 按 filepos 数值匹配反查章节序号；Reader `onAnchor` 回调把 `filepos:` 前缀链接路由到跳章（原逻辑只认 noteIds 脚注锚点，filepos 命中也被挡成翻页）。**仅卷轴链路**（默认 pageMode=scroll）；分页位图路径纯文本兜底，link 未带，暂不可点。
+    - [x] **② 删阅读界面面板头部那个白天/深色钮**：`ReadSheet.SettingsSheet` 头部右侧 ☾/☀ 切换 Box 已移除（左侧返回钮保留），标题留 38dp 占位保持居中。
+    - [x] **③ 删自动翻页 + 开关关闭态轮廓**：`MenuPage` 移除自动翻页开关与翻页间隔滑块；Reader 工具条「自动翻页」钮、`AutoTurnSheet` 面板组件、`autoTurnBoard` 状态与 panelUp 引用一并清理。`MSwitch` 关闭态 `uncheckedTrackColor` 由 p.chip 改 p.track、`uncheckedBorderColor` 由透明改 ink 0.28 轮廓，不再只剩灰 thumb。底层 tick 与 `autoTurn/autoTurnSec` 字段保留（默认 false、无入口开启，兼容旧设置）。
+    - [x] **④ 首行缩进失效**：分页 `Paged.kt layoutChapter` 富文本 TextPara 分支此前直接 wrap(p.text)，不走纯文本 `paragraphsOf` 的全角前缀，缩进丢失；补按 `settings.indent && style.indent && !quote && align==START` 加 `　　` 前缀，口径与卷轴链路一致。
+    - 打包：`:shared:compileAndroidMain` 与 `:androidApp:assembleDebug` 绿色，`dist/悦听-3.42.23-a230-debug.apk`（38.85MB）。待真机复核：目录条目点击跳到对应章（filepos 反查与章节序号错位风险：parseTocMobi 丢弃 scaffold 空架子章时 entries 序号 ≠ out.chapters 原始序号，若跳章偏位再把 ChapterMeta.href 透传进 ChapterInfo 做 idx 映射）；开关关闭态轨道/边框可见；正文段落首行缩进生效；深浅钮已从阅读界面头部移除。
+
+  - [x] **更正：日夜切换钮不是删除，是挪位置（2027-01-02 二轮 a230-debug）**：上一轮误把「阅读界面」面板头部右侧的白天/夜间钮删掉。用户实际要求是把它移到全局页「背景样式」卡片那一行、小眼睛（护眼 RemoveRedEye）左边。已在 GlobalPage 背景样式 Row 眼睛前补一枚 MdsRoundIcon（夜间显 LightMode 太阳 / 白天显 DarkMode 月亮），点击 onChange 切 theme；头部右侧仅留 38dp 空占位保持标题居中。GlobalPage 内 night 由 s.theme 推导，applyAll 经第 3 参 onChange 传入。编译绿色，重打 `dist/悦听-3.42.23-a230-debug.apk`。待真机复核：头部右上角不再有月牙，背景样式行右侧为「切换钮 + 眼睛」两枚。
+  - [x] **根因：真机一直装旧 release，新代码只进了 debug（2027-01-02 三轮）**：二轮改动只跑 `assembleDebug`，而真机装的是 release（R8 混淆，3:32 旧代码），所以头部月牙仍在、眼睛左侧空。源码/debug class/debug dex 均已确认含 DarkMode/LightMode/RemoveRedEye 新钮、头部旧 ☾/☀ 字符已无。重跑 `:androidApp:assembleRelease`（R8 minify+shrinkResources，复用 debug 签名可直接装机），新 release 7:35:27 / 23.07MB，dex 复核含新图标；覆盖归档 `dist/悦听-3.42.23-a230.apk`（旧 3:32 同名下架）。debug 包 `悦听-3.42.23-a230-debug.apk` 保留。待真机装新 release 复核：头部右上无月牙、背景样式行右侧「切换钮+眼睛」两枚；另三项（目录点击跳章/自动翻页已删+开关轮廓/首行缩进）随本包一并验收。
+  - [~] **刷新授权文件夹卡顿（2027-01-02 四轮，待真机验收）**：入口「书架更多菜单 → 刷新授权文件夹」→ `openScan(false)` → `BookFolderScan.scan` → `scanAsync` 裸 Thread 后台 `walk(tree)`（多轮 `DocumentsContract.query` 游标遍历，已在后台，回调 `mainHandler.post` 回主线程改 state）。静态复核：导入链 `importScanned` 在 `withContext(Default)` 后台逐本读字节+解析；查重 `books()` 走 Prefs 内存 JSON 解码，轻量；分组映射 SAF `ensureGroupFolder` 也在该后台块内。**本轮新定位主线程重活**：`ScanCovers.ensure` 由 `LaunchedEffect`（Main 调度器）调用，`readScanItem` 虽在 `Dispatchers.IO`，但 `BookParser.extractCover`（epub/mobi 整本解压 + 正则找封面）漏切后台，跑在主线程；九宫格首屏多本并发解析封面即掉帧。对照 Lumi `ImportBooksSheet`：封面路径 `produceState + withContext(IO)` 提取、Bitmap 解码交 Coil 后台。改动：`extractCover` + `decodeImageBytes` 一并包进 `withContext(Dispatchers.Default)`，读字节仍留 IO。`assembleDebug` 绿色。待真机：重扫授权文件夹时列表滑动/首屏出封面不卡；若仍卡需抓 logcat `scan` / `scan-cover` 线程栈进一步定位。
+  - [~] **刷新授权文件夹卡顿（2027-01-02 五轮 a231，待真机验收）**：用户上传运行日志（版本 3.42.23/230，vivo V2307A）：+9.7s 扫到 38 本，其后所有封面协程报 `The coroutine was canceled because it left the composition`，持续到 +21.6s；首屏可见格封面几乎全被取消重启。结论：上一轮 extractCover 虽挪到 Default，但首屏十几本同时 `readBytes` 整书入内存 + 并发解压找封面，堆/线程池打满、GC 抖动掉帧；且 `items(filtered)` 无稳定 key，列表重组时格子错位重建，LaunchedEffect 反复取消重启。对照 Lumi：mobi/azw3 提取封面被跳过、封面解码交 Coil 后台、并发受控。改动（`Covers.kt` ScanCovers + `App.kt` 扫描网格）：① 信号量 `Semaphore(2)` 限制扫描封面并发 2 路；② mobi/azw/azw3/prc/pdb 重格式直接跳过封面提取、回落书名占位（扫描预览，不影响导入后书架封面）；③ `CancellationException` 静默重抛、不再记长 URI 噪音；④ 网格 `items(filtered, key = { it.uri })` 稳定节点，减少错位重建。**版本号按要求每次递增**：versionCode 230→231，versionName 3.42.23→3.42.24，归档 `dist/悦听-3.42.24-a231.apk`（R8 release）。待真机核对设置里版本 3.42.24；若仍卡，下一步需在扫描 walk / 封面 ensure 加主线程耗时埋点，或把封面加载从格子 LaunchedEffect 迁到常驻作用域队列。
+  - [~] **导入卡死：只进 14 本、弹窗不关、书架不出封面（2027-01-02 六轮 a232，待真机验收）**：日志（3.42.24/231）walk 扫到 38 本，`importScanned` 逐本打 `(n/38)`，只到 `(14/38)` 就再无「导入完成」也无「流程异常」；第 15 本 `Library.importBook` 同步阻塞不返回，协程没进 catch、finally 没执行，故 `scanOpen/scanBusy` 未复位、弹窗不关，`refresh()/applyBooks()` 没走到、书架不刷新封面。根因未定位到具体那本（无设备抓栈），按解析器内最可能的静默死循环/损坏数据点加固：① 导入逐本套 `withTimeoutOrNull(15_000)`，单本卡死/超长记失败继续下一本，保证整批跑完、弹窗关闭、已入库保留；逐本日志加「用时 Xms」便于下轮定位慢本。② `MobiExtract.kf8/kf6` section.next 链表遍历加 `guard > sections.size` 环检测，防链表成环死循环。③ `HuffcdicDecompressor` 码长查找 `codelen<32` 上限，防损坏 HUFF 表死循环/越界。④ readScanItem 挪 `withContext(IO)`。版本 231→232 / 3.42.24→3.42.25，归档 `dist/悦听-3.42.25-a232.apk`；旧 a229 已清，dist 留 5 个内。待真机：全选导入应跑完、弹窗自动关闭、书架出新书封面；若仍有某本 15s 超时，按日志里「用时 Xms」书名发我，再深查该本解析器。
+  - [~] **按 Lumi 方案重构导入流水线（2027-01-02 七轮 a233，待真机验收）**：对照 Lumi `BookImportPipeline.kt` / `HomeViewModel.importDocumentsAsync` / `AuthorizedStorageManager` 逐项核对我方扫描-导入链路。**Lumi 范式**：扫描只取元数据（游标遍历、不读字节，我方 `BookFolderScan.walk` 已对齐）；导入整段 `viewModelScope.launch + withContext(IO)` 后台串行；流水线 `Mutex.withLock` 内每本开头 `currentCoroutineContext().ensureActive()`；单本 `runCatching` 隔离、`CancellationException` 重抛、失败 `NonCancellable` 回滚半成品；导入期只做文件定位+元数据+封面路径，目录/正文阅读期按需；封面位图解码交 Coil 按需。**本轮落地**：① `App.kt importScanned` 调度器 Default→IO，循环开头 `ensureActive()` 响应取消；单本 try/catch 分离 `CancellationException` 重抛，其余记失败继续；进度文案逐本刷新；保留 15s 单本超时兜底。② `HuffcdicDecompressor.decompress` 加循环次数 1e6 / 输出 4MB / 码长非法 / 字典索引越界四道上限，损坏 HUFF 表抛异常由上层 runCatching 接住，不空转。③ `Local.saveTocBook` 目录写失败时回滚已落盘的 src 残留，不留打不开的空壳。版本 232→233 / 3.42.25→3.42.26，debug 编译绿色。**仍未根治的点**：第 15 本阻塞的确切解析器仍无 logcat 抓栈；Lumi 导入期不解析目录、文件直接引用 SAF uri（我方懒加载 toc 仍在导入期解析目录、整书 readBytes 落盘），属存储模型差异，未在本轮改动；封面加载仍是格子 LaunchedEffect 自研（未引 Coil）。待真机：全选导入跑完、弹窗关闭、书架出新书；若某本仍超时，按日志「用时 Xms」书名定位。
+  - [~] **导入即关弹窗 + 书架右侧导入中胶囊（2027-01-02 八轮 a234，待真机验收）**：用户要求导入一开始就关闭扫描弹窗，不等导入完成；书架右侧挂「导入中」loading 胶囊。改动：① `importScanned` 触发即 `scanOpen=false`、清 scanSel/ScanCovers，导入协程仍挂长期存活的 AppRoot scope（弹窗节点销毁不取消），后台 IO 继续；新增 `importDone/importTotal` 状态沿 AppRoot→AppBody→LibraryPage→LibScreen 链路透传。② 原顶部一行 `LibStatusRow` 撤下，改为叠在书架内容 Box 内、`Alignment.CenterEnd` 垂直居中的 `ImportingCapsule`：pill（Jin.card 底 + hairline 边 + 999 圆角），13dp 旋转圈（ember）+ 文案，批量显式「导入中 n/total」，单本外部导入显「正在导入…」，不导入时不占位。③ finally 只复位 scanBusy/importing；importOne 单本导入复用 importing 态。版本 233→234 / 3.42.26→3.42.27，debug 编译绿色。待真机：点导入弹窗立即关闭，书架右侧出现进度胶囊并随 n/total 推进，完成后胶囊消失、toast 提示。
+  - [~] **逐本入库刷新 + 书架网格/列表对齐 Lumi（2027-01-02 十轮 a235，待真机验收）**：
+    - [x] **导入一本就进书架**：`App.kt importScanned` 单本成功分支内即时 `Library.refresh() + applyBooks()`，新书导一本上一本，不再等整批导完再统一挂载；循环结束后的兜底 refresh/applyBooks 保留。
+    - [x] **网格去 3D 仿真书架、对齐 Lumi BookGridItem**：`BookGrid` 去掉木柜渐变背景/边框、`BookGridRowDecor`（磨砂玻璃托+胡桃木托架+高光+木托书名条）整层撤下；格子由 0.66 三维书（顶面/右视平行四边形/书脊 Canvas）改为 Lumi 式平面封面卡：`aspectRatio(0.75)` 圆角 12 封面 + 下方 6dp 间距 + 书名一行（12sp Medium，最多两行省略）。`BookCell3D`→`BookCellFlat`，外层 `sharedBookCover` 保留以维持一镜到底不脱开；`FolderFace` 同步平面化（去 BwcCell 透视纵深）。空书架去掉三行占位空格，只留一个导入「＋」格；列间距 12dp。
+    - [x] **列表行对齐 Lumi SearchResultCard**：`BookRows` 书籍行改为 Jin.card 圆角 16 卡片（hairline 边、padding 12、选中态 emberSoft），封面 60×80，书名 16sp SemiBold 最多两行，作者/章数 11sp 单行省略；行间分隔线改为 10dp 间距。分组行与导入格结构保留。
+    - 九轮 mobi 加固（同包待验）：`App.kt` 循环开头「→ 开始 (n/total) 书名」埋点；`MobiReader.readExth` 记录数/length 越界双上限；`MobiBook.readIndexEntry` valueBytes 读取循环 readAny/越界/字节数上限；`readCncx` length==0/越界 break；`getChildren` 递归 depth 64 上限防成环爆栈。
+    - 版本 234→235 / 3.42.27→3.42.28，debug 编译绿色。待真机：导入逐本出现在书架；网格/列表为平面封面卡 + 下方书名；若某本仍卡在导入，按新日志「→ 开始 (15/38) 书名」定位解析器。
+  - [~] **导入中指示挪到「书架」标题后缀（2027-01-02 十轮补，待真机验收）**：原悬浮在书架右侧垂直居中的 pill 胶囊去掉卡片底/细边，改成标题行内紧挨「书架」两字后的紧凑内联指示（12dp 转圈 + 12sp 进度文字）；`LibTopRow` 新增 importing/done/total 参数透传，内容 Box 内的 CenterEnd 悬浮调用撤下。
+  - [~] **听书迷你胶囊松手贴底（2027-01-02 十轮补，待真机验收）**：用户反馈拖动胶囊松手后圆形封面悬在正文中部挡字。确认悬浮圆=听书迷你胶囊，期望松手贴回底部左右缘。改动 `Reader.kt TtsMiniBar`：① onDragEnd 吸附垂直方向不再保持松手处，直接贴回底部避让线 `parentH-barH-bottomPadPx`，水平仍按中线判定吸附左/右缘；② 补 `LaunchedEffect(parentW, barW)` 宽度/父宽变化时把 posX 约束回新范围，避免展开↔收起切换后横向溢出或缩边。
+  - [~] **一镜到底返回书架：被点书不可见时先滚进视口（2027-01-02 十一轮 a236，待真机验收）**：用户场景——书架滚到最底点开书，返回时该书在「最近阅读」排序下跑到第一本，滚动条仍停底部，共享封面飞到顶部格位但用户看不到。对照 Lumi `BookshelfScreen.kt` 1949-1968 的 closingBookId + visibleItemsInfo + scrollToItem。我方 verticalScroll 全量组合、无 Lazy item 锚点，落地：① `LibScreen` 持 `bookPos` 映射（格子 window top 回写），容器 Box `onGloballyPositioned` 记 `containerTop/containerH`；② 网格格/列表行经 BookGrid→BookGridCell、BookRows 透传 `onBookPos` 回调，书/文件夹格挂 `onGloballyPositioned`（拖拽态不回写脏值）；③ `LaunchedEffect(novels, bookPos.keys, containerH)` 读 `ShelfState.lastId`，换算内容内偏移 `contentTop = winTop - containerTop + scrollState.value`，不在 `[cur, cur+containerH]` 内则 `scrollTo(contentTop - 24dp)`，先把书滚进可见区再让封面飞回。`boundsInWindow` 为 Kt 扩展函数需单独 `import androidx.compose.ui.layout.boundsInWindow`；`scrollState.scrollTo` 收 Int。版本 235→236 / 3.42.28→3.42.29，debug 编译绿色。待真机：底部翻书返回后封面落回顶部可见格位、不再飞到视口外；从顶部点开返回位置不跳动。
+  - [~] **双重标题：富文本段模型路径首段标题未摘（2027-01-02 十一轮补 a237，待真机验收）**：卷轴/分页两条路在 epub 富文本 `ch.paras` 模式下直接用解析层段模型，首段 TextPara 若是章节标题没像纯文本路径那样摘除；阅读页顶部又画一行 `ch.title`，于是标题印两遍。修复：`Paged.kt` 新增 `dropFirstTitlePara(paras,title,hant)`，口径对齐 `dropLeadingTitle`（去空白/标点、包含关系、短行上限）；分页 `layoutChapter` 与卷轴 `ContinuousReader` 映射前各先摘一次首段等价标题。版本 236→237 / 3.42.29→3.42.30，debug 编译绿色。待真机：epub 章节首行标题不再重复。
+
+  - [ ] **Lumi 读取/解析/缓存全量移植（调研中，未动工）**：对照 `E:\dev\LumiSrc\Lumi_Books-main\...\lumibooks\`。
+    - **导入流水线**（`ui/home/BookImportPipeline.kt`）：`BookFormat.fromExtension` 白名单；查重 documentKey/uri/sha256；文件拷进私有目录或引用 SAF uri；导入期只 `extractCoverPath` 轻量取封面 + 读内嵌元数据，**不解析目录/正文**；Mutex 串行 + ensureActive；单本 runCatching 隔离、失败 NonCancellable 回滚半成品。
+    - **读取层**（`util/BookFileAccess.kt`）：file 路径 + SAF content uri 统一入口；seekable 打开把 SAF 镜像成缓存文件（持久/会话 lease），规避 zip/RandomAccessFile 二次打开丢授权；writable 临时文件 + 写回；`withDocumentAccess` 树授权兜底重建 uri；size/displayName/inputStream 统一。
+    - **缓存层**（`util/cache/ReaderCacheStore.kt` + `epub/EpubMetadataCache.kt`/`EpubOpeningChapterCache.kt`/`kindle/KindleEpubCache.kt`）：`BookFingerprint(identity/size/lastModified/reliable)`；uri 镜像 .book + .json 元数据；章节元数据按 namespace 缓存（epub_metadata/epub_chapter_v/page_index_v）；版本+指纹校验失效；WeightedLruCache 内存 LRU；容量裁剪（3 本/96MiB、章节元数据上限）；进程残留清理。
+    - **解析层**（`util/parser/`）：`BookParserFactory` 分发 Epub/Pdf/Txt/Mobi(Kindle)/Cbz/Markdown/Word；模型 `Chapter(title,content,htmlContent)`、`TocEntry(title/level/chapterIndex/isGroup/anchor)`、`BookContent`；EpubParser 3410 行（opf/spine/manifest/NCX/nav 层级目录、EpubCssIndex CSS 选择器索引、脚注、图片策略、章节切片）、MobiParser 567、KindleParser 113（KF8 重建 epub）、TxtParser 2076（编码+TxtTocRules 规则选优+字节偏移索引）、Pdf/Cbz 位图页、Markdown/Word。样式 `ReaderBookStyles` 只取排版子集（对齐/字号/粗斜/下划线/图片/背景装饰/边框），不还原原书颜色/字体/绝对定位。
+    - **架构分叉（待拍板）**：Lumi 解析产出 HTML，阅读器是 EpubWebViewReader（WebView + CSS columns 分页）；我方是 Compose 位图分页 + RichPara 段模型（Paged.kt/ContinuousReader/Rich.kt）。读取/缓存/模型/目录层级/样式口径可在我方段模型出口对齐；WebView 渲染引擎不迁。
+    - **边界决策（2027-01-02 十二轮，用户暂离按最佳判断）**：保留 Compose 段模型渲染，不迁 WebView；读取/缓存/目录层级/样式口径逐格式对齐 Lumi。分期：① 读取+缓存基础设施（SAF seekable 镜像、指纹、元数据 JSON 缓存、容量裁剪、WeightedLruCache）；② epub 目录层级+CSS 选择器索引；③ mobi/azw3；④ txt 规则选优+编码。我方现有 expect/actual 已有 mobiOpenRandomAccess/RandomAccessFile、unzipEntry 按需取条目、fsRead/fsWrite 落盘、chapCache LRU 8 章，移植时不做双轨，先核对现有模型再补 Lumi 缺的部分。格式优先级待用户回来确认。
+  - [x] **一期：读取+缓存基础设施对齐 Lumi（2027-01-02 十三轮；十六轮接入业务，编译绿色）**：
+    - 落地文件：commonMain `ReaderCache.kt`（`BookFingerprint` 数据类、expect `resolveBookFingerprint/cacheReadMeta/cacheWriteMeta/cacheInvalidate/cacheClear`、纯 Kotlin `WeightedLruCache`）；androidMain `ReaderCache.android.kt`（`ReaderCacheStore` 单例 + `BookFileAccess`）。
+    - **指纹**：content uri 查 `OpenableColumns.SIZE` + `COLUMN_LAST_MODIFIED`，identity=`authority:documentId`；文件路径取 canonicalPath；`reliable=lastModified>0`；key=sha256(`identity|size|lastModified`)。
+    - **元数据缓存**：`{namespace}_{fp.key}.json` 落 `cacheDir/reader_cache`；信封 `cacheVersion/identity/sourceSize/lastModified/payload`，读时四项全匹配 + payload 非空才返回，否则删文件判失效；指纹不可靠不写。namespace 调用方给（`epub_metadata`/`epub_chapter_v`/`page_index_v`）。
+    - **容量裁剪**：章节/分页元数据文件数上限 128、总量 32MiB、单本 48MiB，按 lastModified LRU 淘汰；进程哨兵 `process_{pid}_uuid`，启动清残留 process_/旧 comic_ 前缀；`invalidate` 按 identity 删匹配 json 并自增 generation。
+    - **读取入口** `BookFileAccess`：file 路径直通；content uri 经 `withDocumentAccess` 在授权树被 provider 迁移/改名后遍历 persistedUriPermissions 重建文档 uri 重试；`openInputStream/size/displayName` 统一。
+    - **刻意不搬**：Lumi SAF seekable 镜像 lease / writeBack——我方导入期已把 SAF 原文件复制进私有目录留盘（懒加载），二次打开不丢授权；纯阅读器不写回 SAF 原文件。`openDescriptor`/ParcelFileDescriptor 现有 PdfPainter 直连私有文件，不需要。
+    - **十六轮（2027-01-02）接入业务**：章节解析结果按指纹维度落磁盘元数据缓存——
+      - 新增 expect `fsAbsolutePath(rel)`（androidMain 返回 filesDir/rel 绝对路径）；`chapter()` 本地懒加载分支先 `resolveBookFingerprint(srcRel)`，`cacheReadMeta("epub_chapter_v#$index", fp)` 命中即反序列化 RChap 返回（runCatching 兜底回退重解析，不崩）；解析成功后 `cacheWriteMeta` 写回。
+      - 缓存 payload 为 RChap（含 paras/rich，RichPara/ChapterRich 均 @Serializable）；Store 信封校验 identity/size/lastModified 全匹配才返回，原文件被替换/更新后旧缓存自动删失效；裁剪沿用既有 128 文件/32MiB/单本 48MiB LRU（namespace 前缀 `epub_chapter_v` 已被 trimChapterMetadata 覆盖）。
+      - 失效链路：`deleteBook` 删原文件前 `cacheInvalidate(absPath)`；`reimport` 换编码重读后同样 invalidate 旧指纹缓存；`clearMemoryCache` 只清内存，磁盘章节缓存由容量裁剪管理（与远程书 `cache/$key/ch-*.json` 口径一致）。
+      - **未接/遗留**：目录 index.json 已持久化 filesDir、重启不丢，未再叠指纹缓存；zipCache/imageCache/mobiCache 仍为进程内 LRU（图片字节按需从原文件取，不落盘）；BookFileAccess 读取入口首期未被业务调用（备用）。
+    - 版本 237→238 / 3.42.30→3.42.31；十六轮 241→242 / 3.42.34→3.42.35；`:shared:compileAndroidMain` 与 `:androidApp:assembleDebug` 绿色。
+  - [~] **二期 2a：EpubCssIndex + ReaderBookStyles 移植（2027-01-02 十三轮，编译绿色，未接业务）**：
+    - 落地文件：androidMain `EpubCss.android.kt`。移植 Lumi `util/epub/EpubCssIndex.kt`（规则索引/选择器匹配/背景图 url 提取/宽度声明/`@media`/`@supports` 拍平/`!important` 后胜/`@import` 提取/注释剥离/括号配平分割）与 `util/parser/ReaderBookStyles.kt`（Selectors 编译、特异性 id10000/class100/tag1、简单选择器快路径 + QueryParser 兜底、样式子集白名单）。
+    - 样式子集白名单对齐 Lumi：width/max-width/height/display/visibility/float/clear/text-align/font-size/font-style/font-weight/text-decoration/background-image/background/background-size/border-top/border-top-style；颜色/字体/绝对定位不进我方段模型。
+    - **待接入（2b）**：RichParser.android.kt 目前只认段内联 style 与 align 属性，未读链接 `<link rel=stylesheet>` 与章节内 `<style>` 块、未按 tag/id/class 选择器取值。接入点：`epubChapterParas(zip, href)` 先抽章节 HTML 的 link/style 清单、从 zip 取样式表文本，构建 EpubCssIndex，walk DOM 时经 ReaderBookStyles 补 align/bold/italic；expect `parseEpubParas` 签名需增 CSS 文本入参或 cssResolver 回调。
+  - [x] **二期 2b：CSS 接入正文解析（2027-01-02 十三轮，编译绿色）**：
+    - `BookParser.epubChapterParas` 新增 `extractStylesheets`：正则抽章节 `<link rel=stylesheet href>`（按 normalizeRel 从留盘 zip 取 CSS 文本）+ 章节内 `<style>` 文本（文档内联排在链接样式表之后，对齐 Lumi EpubCssIndex.plus 顺序）；`parseEpubParas` 增第三参 `cssSheets: List<Pair<String,String>>`，两参重载走 commonMain 委托。
+    - `RichParser.android.kt`：构建 `ReaderBookStyles(EpubCssIndex.parse(cssSheets), baseDir)`，walker 全链传 styles；descendBlock 查 `text-align` 映射 CENTER/END/START，descendInline 查 `font-weight`(≥600/bold→粗，normal/数字→清粗)、`font-style`(italic/oblique→斜，normal→清斜)；样式表 + 内联 style 由 ReaderBookStyles 合并给最终值，标签命中只作初始上下文。
+  - [x] **二期目录层级对齐 Lumi（2027-01-02 十三轮，编译绿色）**：
+    - 模型贯穿 level：`TocEntry(title,href,start,len,level,isGroup)`、`ChapterMeta.level`、`ChapterInfo.level`；`saveTocBook` 映射 `isVolume=isGroup`、`level`；`chapters()` 透传 level。
+    - 解析：NCX 深度计数递归 navPoint（level 1 起，有子项顶级标 isGroup）；EPUB3 nav Document 递归 `nav>ol>li>a`（同口径）；NCX 优先、nav 兜底，两棵树都解析不出再按 spine 平铺（标题回退正文 h1-h3）。href 对齐 spine 顺序保留层级。
+    - 渲染：目录条目 Row 按 level 缩进 `(level-1)*12dp`；折叠仍按 isVolume(=isGroup)，子项跟随父组折叠。
+    - 版本 238→239 / 3.42.31→3.42.32；`:androidApp:assembleDebug` 绿色。待真机验收：多层级 epub 目录缩进、分组折叠；CSS 样式表控制的对齐/粗斜在正文生效。
+  - [~] **三期 mobi/azw3 解析对齐 Lumi（2027-01-02 十四轮，编译绿色，待真机验收）**：
+    - **目录层级贯穿**：`MobiExtract.buildOut` 递归 walk 带 level（1 起）/isGroup（subitems 非空），Out 增 `levels/groups`；`parseTocMobi` 映射到 `TocEntry.level/isGroup`，分组标题节点保留（不对应独立正文，不因 html 空被跳过），普通章空正文才剔除。`saveTocBook` 已贯通 level/isVolume。
+    - **加密拒绝**：对齐 Lumi `KindleProbe`/`MobiFile`——record0 与 hybrid boundary 二次记录的 PalmDOC offset12 encryption 非 0 直接判失败，不做硬解（被 extract runCatching 接住，回退/报错）。
+    - **KF8 目录兜底**：`KF8Book.processNCX` 原先 `getNCX()?:return` 无回退；现 NCX 为空/损坏时按 section 平铺 TOC（标题抽取层从段内取），对齐 KF6 路线。
+    - **rawml 清洗口径**：`MobiExtract.cleanRawml` 补 `<sent>→<span>`、`<mbp:section>→<div>` 开/闭标签映射，剥离尾部 `</body></html>`；原已有 head/guide/reference/pagebreak 清除。图片 `recindex` 属性、链接 `filepos` 属性由 RichParser 直接识别，链路已通（不做 src 预改写）。
+    - **编码兜底**：`MobiBook.charset` 未知编码（旧中文 mobi 936/GBK 等）不再 `error("unknown charset")`，按 GB18030 兜底；65001→UTF-8、1252→CP1252。对齐 Lumi `MobiText.resolveCharset` 候选顺序（未做逐段 FFFD 探测，构造期无样本字节，取声明/兜底）。
+    - **资源越界保护**：`MobiBook.resourceBytes(index)` runCatching + 序号校验；KF6/KF8 `getResourceByHref` 改走安全 helper，坏图记录不再抛 IndexOutOfBounds 拖垮整章。
+    - **边界**：不迁 Lumi KF8 重建 epub→EpubParser 链路（我方保留 Compose 段模型，KF8 直接取 section HTML 喂 RichParser）；HUFF/CDIC 17480 解压沿用现有 HuffcdicDecompressor。
+    - **十七轮（2027-01-02）KF6 切章兜底对齐 Lumi**：`processSections` 重构为取全文解压文本后按 Lumi `splitChapters` 优先级切——pagebreak 开标签切点 → h1-h6 标题开标签切点（>1 个才切，首标题归章 0）→ 整书一章；原流式 CharBuffer 扫描代码移除。顺手修正既有偏移混用：KF6Book 缓存 `fullText`，`getSectionText` 按字符偏移 substring（旧实现 `skip(start)` 按字节流读，中文多字节编码下会错位）。
+    - **遗留**：脚注/回链由 RichParser doc-noteref/epub:type noteref 口径处理；封面 EXTH 201/202 + 首图兜底已有。待真机：KF6 无 pagebreak 的书按 h1-h6 正确切章、多图 mobi（《涅朵奇卡》）正文插图、层级目录、加密/坏书不崩。
+    - 版本 242→243 / 3.42.35→3.42.36；`:androidApp:assembleDebug` 绿色。
+    - 版本 239→240 / 3.42.32→3.42.33；`:shared:compileAndroidMain` 绿色。
+  - [x] **四期 txt 规则选优+编码对齐 Lumi（2027-01-02 十五轮，编译绿色，待真机验收）**：
+    - **规则选优打分**（`Regu.pickTocRule`）：原纯命中数 + minGap 去重，易被数字/符号宽规则误命中；改对齐 Lumi `TxtTocRuleSelector`——样本按行 trim 非空，逐行统计章/卷命中，`density=total*100/lines`、`coverage`=首命中行往后占比、`score=chapter*20+volume*25+coverage-density*3`；可信阈值 `total≥2 且(density≤20 或 total≤5 且 density<80)`；无规则达标时退回命中数最多者，避免整本退化无规则硬切。删掉旧 `countChapterLike`/`TOC_MATCH_MIN_GAP`。
+    - **编码探测**（`MainActivity.decodeBookText`）：BOM 三识别（UTF-8/UTF-16LE/BE）保留；补无 BOM UTF-16 判定 `detectUtf16WithoutBom`（偶/奇位零字节比例 ≥0.20 或换行方向单边 ≥2，对齐 Lumi）；多编码打分候选补 `Shift_JIS`/`EUC-KR`。
+    - **边界/遗留**：未移植 Lumi 编号连续性比（规则不暴露编号分组）与高风险规则早命中硬阈值（我方宽规则默认关闭）；编码判定仍整本解码（Lumi 采样前 512KB），大 txt 性能项后置；`decodeTextWith` 未显式映射 Shift_JIS/EUC-KR，走 Charset.forName 兜底。
+    - 版本 240→241 / 3.42.33→3.42.34；`:shared:compileAndroidMain` 与 `:androidApp:assembleDebug` 绿色。待真机：中日韩老 txt 编码不乱码、宽规则不再误切列表行。
+  - [x] **5 个 GitHub 设计 skill 克隆落位（2027-01-02 十二轮）**：商店未收录，git 经代理 127.0.0.1:10808 depth1 克隆到 `C:\Users\king\Doubao\skills\`。合集原嵌套两层，已上提一层（与 axu-novel/axu-short-story 同层，每层一个 SKILL.md）。新落位 25 个：thinkui / thinkui-anti-slop / thinkui-ui-taste（真实产品参考）；animatix（动效 MCP）；taste-skill（frontmatter name=design-taste-frontend，含 assets/library/references/scripts/subskills/tools）/ taste-copywriting；impeccable（self-audit，reference/scripts）；emil 合集 18 个 animate-expo/animation-vocabulary/apple-design/ask-emil/ask-sonner/break-ui/choreograph/emil-design-eng/find-me-a-prompt/fix-layout-shift/gestures/improve-animations/learn-taste/mobile-native/pick-ui-library/prototype/ui-research/write-swift。合集原始仓库留 `_src-*` 备份（确认 skill 可被加载后可清）。注意：thinkui/animatix/emil 部分是云端 MCP 服务 skill，离线仅提示词资产；taste-skill/impeccable 依赖 node/bun/Rust 脚本，运行环境未验证。
+  - [x] **四 tab 页外壳视觉对齐（2027-01-02 十八轮，编译绿色，待真机验收）**：
+    - 范围：音乐 / 统计 / 我的三页外壳与卡片规格统一；书架 classic 与 3D 桌面形态按约定保留不动。
+    - 外壳：三页水平边距统一 16dp（desktop 44）；页面顶部 padding 去重为 0（`MdFlexTopBar` 自带 top 14）；底部 dock 避让统一 116dp（原音乐116/统计104/我的120）；首块与顶栏间距 14dp。
+    - 卡片规格：共享 `MdCard` 内边距 14→16dp；`MdItem` 圆角 14→16dp；音乐唱片卡 24→16、播放列表卡 18→16；卡片垂直间距统一 14dp（原音乐22/24、统计12）。
+    - **十九轮补齐（2027-01-02，编译绿色）**：音乐播放列表行内边距 横12/纵11 → 对齐 `MdItem` 横13/纵12；书架 classic 水平边距 20→16（内容 Box 与 `LibTopRow.side` 同步）。
+    - **遗留/待真机**：二级设置页卡片随 `MdCard` 内边距 16 全局生效，需真机复核排布不挤；音乐列表图标盒 34dp/间距 10 为列表自有设计，未并入 `MdItem` 的 26dp/间距 11。
+    - 版本 243→244 / 3.42.36→3.42.37；十九轮 244→245 / 3.42.37→3.42.38；`:shared:compileAndroidMain` 与 `:androidApp:assembleDebug` 绿色。
+
+  - [~] **二十轮：TTS 设置边距 + 胶囊钮间距（2027-01-02，编译绿色，待真机验收）**：
+    - ② 听书设置各内容块横向边距 20→16dp：`TtsNowPlayingRow`/`TtsGroup`/`TtsHighlightBlock`/`TtsVoiceBlock`/`TtsPreviewRow`/从阅读位置听起行/面板标题行，共 7 处（`Reader.kt`），与其他二级页 16dp 口径一致。
+    - ④ 听书迷你胶囊展开态三钮间距统一：暂停→结束、结束→全屏钮之间 Spacer 4→6dp，结束/全屏两钮之间补原本缺的 6dp 间距；封面 36 / 钮 34 尺寸未动。
+    - **搁置未动**：① 书架顶栏标题 28sp→40sp 拉齐——`LibTopRow` 固定 barH=38，放宽行高需同步放大搜索胶囊/⋮ 圆钮并重排胶囊垂直居中，既有决策留待设计确认，未盲改；③ 导航栏子页 Switch/Slider 缺图标块——`MdSwitchItem` 已支持 icon、`MdSliderItem` 无 icon 槽位，且部分候选图标工件可用性未核，属业务数据层，待下轮先核图标集再补。
+    - 版本 245→246 / 3.42.38→3.42.39；`:shared:compileAndroidMain` 与 `:androidApp:assembleDebug` 绿色。
+
+  - [x] **二十轮补：导航栏图标块 + 书架大标题拉齐（2027-01-02，编译绿色，待真机验收）**：
+    - ③ 导航栏设置子页 8 项补图标（图标先在 material-icons-extended 1.7.3 jar 内核名存在）：开关 4 枚——显示导航栏 Dock / 可滑动切页 SwapHoriz / 悬浮底栏 Dashboard / 液态玻璃 BlurOn；滑块 4 枚——模糊强度 Tune / 模糊半径 BlurCircular / 顶栏不透明度 Opacity / 底栏不透明度 Visibility。`MdSliderItem` 增 `icon: ImageVector? = null` 槽位（对齐 `MdSwitchItem`：26dp 圆角图标盒 + 11dp 间距）；新增 import 7 枚。
+    - ① 书架 `LibTopRow` 标题 28/17sp → 40/11sp（对齐 `MdFlexTopBar` big/mini，letterSpacing -1）；行高 barH 38→56dp，圆钮独立 `roundBtn=40dp`（⋮ 钮与搜索胶囊收起态用 40dp，不再随行高放大）；搜索胶囊 `.align(Center)` 垂直居中，收起 width/height=roundBtn、展开占满 barH；x 定位公式改按 roundBtn。
+    - **待真机复核**：书架 40sp 大标题与 40dp 圆钮在 56dp 行内垂直居中、不裁切；搜索胶囊展开/收起动画与 ⋮ 钮间距正常；导航栏滑块/开关图标块与我的页口径一致。
+    - 版本 246→247 / 3.42.39→3.42.40；`:shared:compileAndroidMain` 与 `:androidApp:assembleDebug` 绿色。
+
+  - [x] **二十一轮：二级页顶栏透残影/透明缝隙修复（2027-01-02，编译绿色，待真机验收）**：
+    - 根因：二级页为「整屏可滚动 Column + 浮层顶栏」，内容上滚后钻到顶栏后方；`TopBarGlass` 整条 88dp 半透明渐变薄面，工具条段也按 `menuAlpha` 衰减，钻上来的卡片从半透段透出，标题上方形成白卡残影横带；叠加 `MdTopBar` 外层 `top=2dp` 留的小缝。
+    - 修法（`Md3.kt`）：顶栏工具条段（上 48dp）铺不透明 `Jin.paper` 实底压住钻上来的内容，尾带（下 40dp）才按 `barAlpha` 渐隐到透明做玻璃过渡；渐变实心 stop 改按 `barH/(barH+tailH)` 精确切分；去掉 `MdTopBar` 薄面 `top=2dp` 缝。`menuAlpha` 仍控制尾带透感。
+    - 模拟器复验：外观页、阅读界面页上滑后标题上方均为纯 paper `246,241,231`，不再采到卡片白 `255,253,248`；标题行/副标题清晰。
+    - **待真机复核**：调低「顶栏不透明度」时尾带过渡是否自然、无残影；深色/纯黑模式实底色面一致。
+    - 版本 247→248 / 3.42.40→3.42.41；`:shared:compileAndroidMain` 与 `:androidApp:assembleDebug` 绿色。
+
+  - [x] **二十二轮：主题页功能删减 + 背景图上传（2027-01-02，编译绿色，模拟器实测通过）**：
+    - 删顶栏/底栏整组设置：主题页不再挂 `MineDockBody()`（悬浮底栏/液态玻璃/模糊强度/模糊半径/顶栏·底栏不透明度/标签显示/滑动切页/显示导航栏）；移除 `MineSub.DOCK` 死分支与枚举项，「我的·主题」入口 desc 改回「纸色与卡片样式」。`MineDockBody` 函数体暂留（OptionRow/SkinChip 被旧主题页共用，未连带删），属死代码待后清。
+    - 删自带 CSS 样式：移除主题页「自带 CSS 样式」开关、源码输入框、套用示例/清空按钮与说明；模型字段 `cssEnabled/cssSource` 保留以兼容旧存档，不再有 UI 入口。
+    - 删隐藏导航栏：阅读界面页移除「全局隐藏导航栏」开关及本地状态；「全局隐藏状态栏」保留。
+    - 背景图自定义上传：主题页「背景图」组新增上传/更换/清除入口，复用 `pickThemeImage("day")` + `st.bgDay`，去色滑块保留；模拟器实测拉起系统相册、选图落盘 `backgrounds/day_<ts>.jpg`、回填「已传一张/更换」、清除后 bgDay 清空，链路全通。
+    - **待确认/遗留**：① 容器卡片四项、主题风格下拉（仅 Material 生效）、3D 书架摆件等样式项是否进一步删减，本轮保守保留，待用户拍板；② 背景图目前只写 bgDay，night/green/sepia 三套背景图入口仍在旧阅读主题页；③ 阅读页内的「隐藏导航栏」开关未动。
+    - 版本 248→249 / 3.42.41→3.42.42；`:shared:compileAndroidMain` 与 `:androidApp:assembleDebug` 绿色。
+
+  - [x] **二十三轮：外观页再删减 + 全站界面背景图 day/night（2027-01-02，编译绿色，模拟器实测链路通过）**：
+    - 删主题风格下拉：移除「主题风格 Material Design」行与浮出五格下拉卡（ApStyleRow/ApStyleMenu/apStyles/apStyleName 死代码一并删）；底层 `styleKey/chooseStyle` 字段与存档读写保留，兼容旧主题包反序列化。
+    - 删容器与卡片整组：卡片背景不透明度、设置分组圆角、显示分隔线、扁平化四项 UI 入口移除；底层 `cardAlpha/sectionCorner/showDivider/flat` 字段与存档列保留，不删旧存档反序列化兼容。
+    - 全站界面背景图（非阅读页背景）：`Skin` 新增 `uiBgDay/uiBgNight`（Prefs 键同名，mutableStateOf）与只读派生 `uiBg`（按 dark 取夜间/白天）；`applyUiBg(day,night)` 同时落盘两项。`MobileShell` 根 Box 在 `Jin.paper` 实底之上、`!fullBleed` 条件下 `loadImageAt(uiBg)` 解码并 `ContentScale.Crop` 铺满；阅读页/Pages/3D 桌面走自有背景，不铺全站图（fullBleed = Reader/Pages overlay 或 tab=Shelf 且 DeskMode!=classic）。
+    - 主题页「界面背景图」组：白天/夜间各一行上传·更换·清除，写 `applyUiBg`；去色滑块移除；清理未用 import（shadow/IntOffset/Popup/PopupProperties）。
+    - 模拟器实测：选图落盘 `backgrounds/uiDay_<ts>.jpg`、`uiBgDay` 写入 prefs、回填「已传一张/更换」+ 清除行；夜间行仍上传；3D 桌面未被全站图覆盖。
+    - **待确认/遗留**：① 用户原话「默认自定义颜色」语义未落实——本轮保留现有自定义强调色入口，未把自定义颜色用作纯色界面底，待确认；② 全站背景图未叠纸色蒙版/压暗，浅色文字区可读性待真机目视；③ 阅读页内「隐藏导航栏」开关仍未动；④ `MineDockBody()` 死代码函数体仍留 `App.kt`。
+    - 版本 249→250 / 3.42.42→3.42.43；`:shared:compileAndroidMain` 与 `:androidApp:assembleDebug` 绿色。
+
+  - [x] **二十四轮：R8 release 出包（2027-01-02，BUILD SUCCESSFUL，模拟器冒烟通过）**：
+    - 版本 250→251 / 3.42.43→3.42.44；`:androidApp:assembleRelease` 绿色（R8 minify + shrinkResources + debug.keystore 签名，可直接装机）。
+    - 产物核对：`aapt dump badging` 确认 versionCode=251 / versionName=3.42.44 / applicationId=com.king.novels；解压 dex 字节检索 `uiBgDay/uiBgNight/applyUiBg` 均在 classes2.dex，本轮新代码已编入（非旧包）。
+    - 归档 `E:\dev\NovelDesk\dist\悦听-3.42.44-a251.apk`（22.01MB）；dist 仅留最近 5 个，已清最旧 `悦听-3.42.23-a230.apk`。
+    - 模拟器覆盖安装 Success，启动 pid 存活、无 FATAL EXCEPTION / VerifyError；书架主界面、我的页、外观二级页渲染正常；外观页确认风格下拉与卡片组已删、自定义颜色保留、界面背景图白天更换/清除行在位。
+    - **遗留**：「默认自定义颜色」语义仍待用户拍板；全站背景图未叠纸色蒙版，花图可读性待真机目视；阅读页内隐藏导航栏开关未动；`MineDockBody()` 死代码暂留。
+
+  - [x] **二十五轮：排查「二级页叠层残影/顶栏未改」（2027-01-02，模拟器复现+定位，结论非代码 bug）**：
+    - 现象：模拟器书架/我的/音乐/二级页背景透出旧外观页文字（标题、纸色、去色滑块、护眼开关），一度疑为离屏录制层残留。
+    - 定位：冷启动书架即带「残影」；`pm clear` 清数据后书架/我的页完全干净。证实根因是**上一轮实测时把一张外观页截图选成了白天全站背景图（uiBgDay）**，`MobileShell` 根层 `Image(uiBmp, Crop 铺满)` 把这张截图铺到书架/我的/设置/音乐等非 fullBleed 页面背景，透出的文字是背景图本身，不是 GraphicsLayer/AnimatedContent 残留。
+    - 代码核对：我的→全部二级页（书签/记录/主题/阅读界面/朗读/替换净化/目录规则/重点划线/字典/安全锁/运行日志/储存/备份/关于）、书籍详情 DetailTop、全屏听书 ListenPage、应用锁 LockSetupPage 顶栏均收口到 `MdTopBar`→`TopBarGlass`；模拟器逐页截图未见缝隙/残影/样式分叉。
+    - 待真机确认：真机 vivo V2307A 当前未连 adb，用户所指「部分二级页顶部导航栏没改到」的具体页面与现象（缝隙/残影/标题样式旧/卡顿）未能在模拟器复现；需真机截图或具体页名再定位。
+    - 遗留（未动）：全站背景图未叠纸色蒙版/压暗，花图上文字可读性待真机目视；阅读页内隐藏导航栏开关未动；`MineDockBody()` 死代码暂留。
+
+  - [x] **二十六轮：二级页顶栏统一——hero 收缩联动 + tonal 返回钮（2027-01-02，编译绿色，模拟器实测通过）**：
+    - 拍板口径：二级页对齐 HTML 原型稿做「hero 大标题原位随滚动收缩」联动；返回钮用浅色 tonal 半透明圆角容器底（非裸箭头、非白玻璃底）。
+    - `Md3.kt`：`MdTopBar` 新增 `collapse: Boolean` 与 `scrollPx: Float`；collapse=true 时浮层标题收为 11sp/700 小标题、按滚动进度 `graphicsLayer{alpha=c}` 淡入，collapse=false（默认）保留原 17sp SemiBold 常驻标题（听书一级页/锁/详情/目录兜底）。新增 `MdSubHero(title, subtitle, scrollPx)`：内容流顶部 40sp/800 大标题 + 12sp 副标题，随滚动上移缩小淡出（复用 `MdFlexTopBar` 的 64dp 归一化曲线与 alpha/translationY/scale）。新增 `MdTonalIconButton`：36dp 圆形 `Jin.card` 容器底包 20dp 图标（active 时 emberSoft/ember）；`MdTopBarIcon`/`MdIconButton` 委托到 tonal 钮，旧调用点返回钮/动作钮一并统一。
+    - `App.kt` `MineSubPage`：存 `scroll = rememberScrollState()` 传给 Column 与顶栏；内容流顶部插 `MdSubHero`，浮层 `MdTopBar(collapse=true, scrollPx=scroll.value.toFloat())`；应用锁分支仍自带顶栏、不插 hero。
+    - 模拟器实测（emulator-5554，debug 包）：外观页、朗读页未滚动时左上角 tonal 白圆钮 + hero 大标题 + 副标题，浮层小标题隐藏；上滑后 hero 淡出、浮层小标题在钮右侧淡入；返回钮不再是裸箭头。`:shared:compileAndroidMain` 与 `:androidApp:assembleDebug` 绿色，无 FATAL/VerifyError。
+    - **遗留/未纳入本轮**：① 书籍详情 `DetailTop`、目录页 `TopBar`、全屏听书 `ListenPage`、应用锁 `LockSetupPage` 仍走 collapse=false 常驻标题，未接 hero 收缩（布局结构独立，且书库空无法在模拟器核对详情页）；② 阅读页内浮层 `ReaderTopBar`/`MenuIconBtn` 独立一套 36dp 透明圆钮，未纳入本次统一；③ 修改阶段未递增 release 版本、未出 R8 包，仅 debug 自测。
+
+  - [x] **二十七轮：书架一镜到底返回定位加固（2027-01-02，编译绿色，模拟器基础回归通过）**：
+    - 现象：点开书进详情/阅读后返回书架，当前书因最近阅读重排跑到视口外，共享封面落点错位/不可见；要求返回后按当前书位置把列表滚进可视区。
+    - 根因修复（`App.kt` `LibScreen` 定位 effect）：
+      - **依赖缺陷**：原 effect 监听 `bookPos.keys`，重排前后目标书 id 不变、仅格子 top 值更新，key 集合不变导致 effect 不重跑，拿旧 window 坐标定位 → 错位。把目标书 id 与 top 值（`shelfLastId`/`shelfLastTop`）单独提出作为 `LaunchedEffect` key，top 回写/更新即重跑。
+      - **就绪兜底**：格子位置、容器 top/height、`scrollState.maxValue` 任一未就绪就等下一帧（对应键变化重跑），不再在 maxValue=0 时被 `coerceIn(0,0)` 错误滚到顶部。
+      - **诊断日志**：视口外触发定位时打 `[shelf] 定位回书架书 <id> 视口外 contentTop=.. cur=.. h=.. → scroll ..`，供真机复查。
+    - 入口补记：`openReader` 公共出口补 `ShelfState.lastId = n`，覆盖阅读记录/书签/继续阅读等非书架入口（书架内点击原已记 scroll+lastId，详情方向 `onDetail` 同）。
+    - 实测（emulator-5554，debug 包）：冷启动书架正常渲染，无 FATAL/Exception/VerifyError；`compileAndroidMain` + `assembleDebug` 绿色。
+    - **遗留/待真机验证**：① 模拟器书库空、样本一屏内，未复现「书滚出视口」场景，越界定位需真机多书环境看 `定位回书架书` 日志确认；② 目标书被分组筛选（在读/已读完）或隐藏导致格子不渲染时，滚动无法定位，本轮未做自动切回「全部」兜底（属行为变更，待拍板）；③ 3D 桌面视图走自绘 `drawOpenCover` 过渡，不在本 sharedBounds 链路；④ 修改阶段未递增 release 版本、未出 R8 包。
+
+  - [x] **二十八轮：列表模式（BookRows）补齐封面共享节点（2027-01-02，编译绿色，模拟器基础回归通过）**：
+    - 现象：用户反馈「列表模式好像没做一镜到底」。核对共享节点挂点：网格 `BookCellFlat`（App.kt:3717）挂了 `sharedBookCover(b.id)`，详情 `DetailHead`（3362）、详情路由 Box（3717）、阅读页 `Reader.kt:1215` 均已挂；**唯列表 `BookRows` 书行封面 `NovelCover`（4035）未挂共享节点**，导致列表布局点击进详情/阅读时书架侧无匹配 key（`cover:<id>`），不飞行。
+    - 修复：列表书行封面改为外层 `Box(Modifier.width(60.dp).height(80.dp).sharedBookCover(n.id))` 包 `NovelCover(n, fillMaxSize(), 10.sp)`，与网格共享节点写法一致；分组行、添加行不挂（无对应详情/阅读侧节点）。
+    - 链路核对：`onTap=tapBook→openReader`（阅读侧 Reader.kt:1215）、`onLong=longBook→Detail`（详情侧 DetailHead 3362）两条方向，书架侧列表封面 key 现已与对端一致。
+    - 实测（emulator-5554，debug 包）：`compileAndroidMain` + `assembleDebug` 绿色，装包 Success、启动无 AndroidRuntime/VerifyError，书架渲染正常。
+    - **遗留/待真机验证**：① 模拟器书库为空、列表无书行，封面飞行动画需真机多书环境目视确认；② 列表与网格同处 `LibListBlock` 书架分支，共享组合环境一致，挂钩补齐即可生效；③ 修改阶段未递增 release 版本、未出 R8 包。
+
+  - [x] **二十九轮：mobi 大书导入修复（编码/切章/标题）+ 批量导入并发·超时·状态胶囊（2027-01-02，编译绿色，JVM 复现通过）**：
+    - 样本：`大唐双龙传 - 黄易.mobi`（12.26MB，KF6/PalmDoc LZ77，recordCount 4385，encoding=65001，version=6，NCX 仅 1 条整书节点）。
+    - 排查结论（JVM 复现 + Python 独立标准 LZ77 交叉验证）：
+      - **解压算法原本正常**：Kotlin 全量解压字节用 UTF-8 解码 FFFD=0、688 个裸段章节标题；先前看到的「丢字/乱码」是编码误判连带，不是解压损坏。
+      - **编码回退方向错误已撤销**：一度按声明 UTF-8 实际 GB18030 加了编码探测，实测正文本就是 UTF-8（Python 解压 GB18030 解出「榛勬槗」类 UTF-8 误读乱码，UTF-8 解正常）。已删除 `MobiCharset.kt` 探测，`MobiBook.charset`/`MobiReader` 标题与 EXTH 回到按声明编码解码（65001→UTF-8、1252→windows-1252、else→GB18030 兜底）。
+      - **切章退化**：① `processSections` 按 pagebreak 抢先切，66 个 pagebreak 切出 67 段后裸段标题正则不再跑；② NCX 非空但只有 1 条整书节点时没回退 sections 兜底。修复：pagebreak/h1-h6/裸`<p>第X章/卷/回</p>`三类切点合并去重排序统一切分；`processNCX` 在 `ncx.size <= 1` 时也回退 `sections` 兜底目录。复现 754 章（688 标题 + 66 pagebreak 去重）。
+      - **标题提取**：`MobiExtract.extractTitle` 补裸段规则 `<p...>(第X章/卷/回 ...)</p>`，置于 h/居中之后、`<b>` 之前；复现前 10 章标题正确（第一章 相依为命…），个别段回退「第N节」。
+    - 导入链路（`App.kt`）：
+      - 单本 `importOne` 补 `withTimeoutOrNull(IMPORT_TIMEOUT_MS=15s)`，超时放弃该本并点名书名；失败 toast 带文件名。
+      - 批量 `importScanned` 改并发：`Semaphore(IMPORT_CONCURRENCY=2)` 限流，`coroutineScope{async{}…awaitAll()}`；落库/刷新书目/计数用 `Mutex.withLock` 串行；成功一本即 `Library.refresh()+applyBooks()` 并把 `ShelfState.lastId` 指向新书，复用书架定位 effect 滚进可视区；失败书名进 `failed`，结尾 toast 点名（成功 N 本，失败：xxx）。
+      - 状态胶囊：新增 `importCurrent`（当前导入书名），经 `AppBody→LibraryPage→LibScreen→LibTopRow→ImportingCapsule` 全链路透传；胶囊文案「导入中 done/total · 《书名》」，单本「正在导入 · 《书名》」，不导入不占位。
+    - **遗留/待真机验证**：① 个别章节标题回退「第N节」，裸段标题提取边界待样本补充；② 大书纯 Kotlin 解压两遍全量偏移预计算在模拟器仍偏慢，性能优化后置；③ metadata 书名（EXTH）在真机/模拟器目视确认无乱码；④ 修改阶段未递增 release 版本、未出 R8 包。
+
+  - [x] **二十九轮补记：模拟器实测导入结果 + 胶囊书名漏传修复（2027-01-02，编译绿色）**：
+    - 模拟器实测（emulator-5554，debug 包）：`dtsl.mobi` 导入后源文件 12,265,033 字节原样落盘 `books/<id>/src.mobi`，`index.json` 79,883 字节、752 章，目录标题「第一章 相依为命」「第二章 大祸临头」等中文正常；封面 jpg 落盘、书架两本（大唐双龙传 + 尘缘）封面与标题均正常显示。目录/编码/封面链路确认打通。
+    - **修复胶囊不显示书名**：`AppBody` 顶层调用处（App.kt:679）只透传了 importing/importDone/importTotal，**漏传 importCurrent**，导致 LibraryPage→LibScreen→LibTopRow→ImportingCapsule 整条链收到默认空串，胶囊只显示「正在导入」、不带《书名》。已在调用处补 `importCurrent = importCurrent`（AppBody 形参、LibraryPage/LibScreen/LibTopRow/ImportingCapsule 参数此前均已就位，仅顶层漏接）。
+    - **阅读期大书首章性能遗留（未本轮深改）**：打开《大唐双龙传》首章卡在「正在载入第 1 章」，模拟器单核/双核 120% CPU、RES 涨到约 2.1G，数十秒不出正文；本机 JVM 复现 extract(bytes) 0.87s、extractSource(RAF) 1.45s、754 章 plainText 1.34s，全链路约 3.8s 且 `-Xmx768m` 正常，逻辑无回溯/无 OOM。判断：阅读期 `mobiOut` 需对整书二次 `extractSource`（解压全量 + 754 章 cleanRawml），叠加 ART 上 Kotlin 解压/正则执行与回收慢，第一次章节承担整书解析。
+      - 下一步优化方向（待专项）：① 导入期把章节区间/fullText 留盘或缓存，阅读期按 idx 直接切片，避免二次整书解压；② 正则 `Regex` 内联编译改伴生单例复用；③ 评估 Out.chapters 是否只保留当前章、其余按需从 fullText 截；④ 真机（vivo V2307A）复测真实速度与内存，模拟器 x86_64 慢于真机不能直接等同。
+    - **超时口径限制**：`withTimeoutOrNull` 只在协程挂起点生效，无法打断 Dispatchers.IO 线程上纯同步阻塞的解压/正则；当前超时对「死循环/超长正常计算」是软兜底，真要硬限时需放到独立线程、超时后丢弃结果。
+    - 未出 release：本轮仅 debug 自测，未递增 versionCode/versionName、未打 R8 混淆包。
+
+  - [x] **三十轮：按 Lumi 方向对齐 mobi——先回撤自研探针（2027-01-02，编译绿色，待用户确认解析层移植范围）**：
+    - 用户口径：「一切按照 Lumi 处理，先关闭我们处理的方案」。对照 Lumi `MobiFile.kt` / `MobiRawml.kt` / `MobiParser.kt`（及 `MobiRenderSession.kt` 前 80 行）。
+    - **Lumi 做法**：解压用 ByteArrayOutputStream 一次性收集全部正文记录、逐条 LZ77 解压后缓存整份 rawml ByteArray，不建偏移表、不解压第二遍；rawml 留 ByteArray，splitChapters 字节级 tag 扫描找 pagebreak/h1-6 切点，章节存字节区间 Pair；chapterFragment 只对当前章区间切片清洗、按章 ConcurrentHashMap 缓存；编码取前 4096 字节探测选无 FFFD。渲染走 WebViewAssetLoader 会话（与我们 Compose 段模型不同，不搬会话层）。
+    - **已回撤的自研探针（本轮实验计时/日志，不影响功能）**：
+      - 删除 `mobi/MobiPerf.kt`（分阶段打点对象）；全工程已无 `MobiPerf`/`mobi-perf` 引用。
+      - `KF6Book.kt`：摘 init 节点日志、processSections 解压/切章打点与 `nowMillis`/`AppLog` import；保留三类切点合并去重的切章规则（功能修复）。
+      - `MobiExtract.kt`：摘 `MobiPerf.reset/report/cleanMs` 与 `nowMillis` import；保留 cleanRawml 标签映射与标题提取。
+      - `MobiBook.kt`：摘 buildTextRecordOffsets 计时与 `nowMillis` import；偏移表本体暂留（供 InputStream.skip 用），留到解析层对齐阶段处理。
+      - 保留：导入硬限时兜底（`runImportHardTimeout`/`withTimeoutOrNull`）、`importCurrent` 书名透传修复——属独立导入功能/bug 修复，与 mobi 解析方案无关。
+    - **对照出自研骨架三处冗余（解析层待对齐，尚未动）**：① `MobiBook.buildTextRecordOffsets` 对 4385 条记录逐条解压只取 size 算偏移表（Lumi 无此步，多一遍全量解压）；② 阅读页多 scope.launch 并发调 chapter，`mobiOut` 缓存首建未命中竞态，整书解析被跑多遍（日志 `K6 init start` 出现 3 次）；③ `buildOut` 对全部 754 章预洗 html 存 Out.chapters（Lumi 按需切片）。
+    - **待用户确认的移植范围**：a) 只对齐 KF6/经典 MOBI7 解析层（MobiFile 解压缓存 + MobiRawml 字节切章按需切片），保留现有 KF8/HUFF-CDIC/INDX 骨架分支，渲染仍走 Compose 段模型（推荐，风险最小）；b) 整套替换为 Lumi 结构、KF8/azw3 暂不支持；c) 先撤实验代码、骨架逐段对照 Lumi 改。未确认前不动解析层本体。
+    - 编译：`:shared:compileAndroidMain` exit 0 绿色；未出 release、未递增版本号。
+
+  - [x] **三十一轮：按 Lumi 对齐 KF6 解析层——去冗余解压 + 并发去重 + 整书正则改线性扫描（2027-01-02，debug 装机验证首章可打开）**：
+    - 用户选范围 A：只对齐 KF6/经典 MOBI7 解析层，保留 KF8/HUFF-CDIC/INDX 分支，渲染仍走 Compose 段模型。
+    - **模拟器分段打点定位（System.out tag=mobi）**：《大唐双龙传》17.9MB rawml / 10.45M 字符 / 754 章。
+      - 解压（LZ77 全量记录拼接）约 1.4–2.3s；**整书正则是主卡死**：pagebreak 正则一遍 5.29s（66 命中）、heading 0.14s、裸段标题正则 25s+ 未返回（灾难性/解释执行叠加）。改造前 36s+ 卡在"正在载入第 1 章"、RES 2.1G、不出章节日志。
+    - **已落地改动**：
+      - `MobiBook.kt`：新增 `decompressedText()` 整份 rawml ByteArray 一次性拼接 + `textCache` 缓存（对齐 Lumi `decompressedText`）；偏移表 `textRecordOffsets` 改为 `ensureOffsets()` 懒构建，init 不再预跑第一遍全量解压（KF8 仍走 InputStream.skip，保留偏移表）。
+      - `KF6Book.kt`：`processSections` 改用 `decompressedText()`；整书三条正则 `findAll` 替换为 `scanCuts()` 一遍原生 `indexOf` 标签线性扫描（识别 pagebreak / h1-h6 / `<p>` 段），裸段标题判断只在单个 `<p>` 小段上用 `titleSegmentRegex` `matchEntire`；删掉 `pagebreakRegex/headingRegex/chapterTitleRegex` 三个整书正则。
+      - `Local.kt`：`mobiOut` 加 `mobiLock` 同步块，消除多协程首建竞态导致的整书重复解析。
+    - **验证结果**：JVM 复现 sections=754、chapters=754，章节区间长度与改造前一致（ch0 19859/ch1 12986/ch2 13066），titles.txt 中文标题正常（个别"第12节"回退属既有遗留）。模拟器：切章 2.8s、buildOut 全量预洗约 3.3s、extractSource 总 9.05s，15s 内首章正文出齐、阅读页排版正常；预取 ch2–ch5 陆续解析完成。
+    - **剩余待优化（第二步按需清洗，Out 结构重构，未做）**：① `buildOut` 仍对 754 章全量 `cleanRawml` 预洗存 `Out.chapters`（Lumi 按需 fragmentCache）；改后章节存原始片段、阅读期只洗当前章并缓存。需先确认 RichParser 对 `<head>/<guide>/<reference>/pagebreak` 等骨架标签的容错，避免脏标签进段模型。② 解压 LZ77 4385 条在 ART 上 1.4–2.3s 属固有成本；可评估解压循环/缓冲优化。③ 模拟器 x86_64 慢于真机，真实耗时需 vivo V2307A 复测。
+    - 本轮保留的定位打点：`extractSource enter/out`、`K6 decompressed/cuts`、`buildOut i/754`；优化收尾后统一撤掉。未出 release、未递增版本号。
+
+  - [x] **三十二轮：按需清洗 + 撤定位打点（2027-01-02，编译绿色，两本模拟器回归通过）**：
+    - **按需清洗对齐 Lumi fragmentCache**：`MobiExtract.Out` 新增 `cleanedCache: HashMap<Int,String>`，`chapters` 只存原始 rawml 片段；新增 `cleanedHtml(index)` 未命中才 `cleanRawml` 并按章缓存，阅读期不做全量预洗。`buildOut` 循环改调 `sectionRaw`（只拼接不洗），标题在 raw 上提取；`Local.chapter` 取章由 `chapters[srcIdx].second` 改为 `cleanedHtml(srcIdx)`。目录判空（`BookParser.parseTocMobi`/`fromMobi`）仍走 `plainText(raw)`，raw 兼容未改。
+    - **打点已撤**：`MobiExtract` 摘 `extractSource enter/out` 计时与 `buildOut i/n` 进度；`KF6Book` 摘解压/切章计时；保留 onFailure/空章等错误态 `AppLog`。`MobiBook.kt` 无计时残留。
+    - **模拟器复测（emulator-5554，清章节 meta 后冷启动）**：《大唐双龙传》KF6/754 章：解压 2253ms、切章 3575ms、buildOut 约 2.0s（754 次 substring 拷贝）、extractSource 8282ms，首章 9477ms 出齐，预取 ch2–ch5 标题/正文/段落数正常；《尘缘》KF6/95 章：解压 432ms、切章 864ms、extractSource 1460ms、首章 1619ms，预取 6 章正常。两本无脏标签残留、无解析异常。
+    - **遗留/后置**：① 解压 LZ77 与切章线性扫描在 ART 上仍是冷启动大头，属固有成本，可后续评估解压缓冲/扫描优化；② 754 次 `fullText.substring` 整段拷贝约 2s，可评估区间引用而非全串物化；③ 个别章节标题回退「第N节」、目录个别空章重复属既有遗留；④ 真实耗时需 vivo V2307A 真机复测，模拟器 x86_64 偏慢。未出 release、未递增版本号、未打 R8 混淆包。
+
+  - [ ] **三十三轮：书架一镜到底（调研定位，未改代码，2027-01-02）**：
+    - **用户反馈**：① 进入阅读动画未展开就快速返回，打断动画观感差；② 点开最后一本书后，返回书架时 recent 排序把它排到第一本，书架重建后封面共享元素飞出屏幕（目标格在屏外）。
+    - **现状链路**：`AppBody` 内 `AnimatedContent(targetState=overlay)`，书架（`null` 分支 `Tab.Shelf → LibraryPage`）在 Reader 覆盖期间被退出组合；返回时 `LaunchedEffect(overlay==null){applyBooks()}` 按最近阅读重排；`LibScreen` 内 `ShelfState.lastId/scroll` + `bookPos` 回写，定位 effect 判断目标格在视口外才 `scrollTo`。
+    - **对照 Lumi**：`BookshelfScreen` 书架在 NavHost 之外常驻（NavGraph 1704 注释：主 tabs 常驻不被 dispose）；`closingBookId` 只在 `transitionPage==Closing`（返回方向）才取并 `scrollToItem`；自研 `BookReaderSharedTransition` 状态机（opening/closing/finished + Animatable 进度 + 路径/交叉淡出）。
+    - **关键约束（官方 CMP 框架）**：`Modifier.sharedBookCover` 要求 `LocalAppSharedScope`（SharedTransitionLayout）与 `LocalAppAnimatedScope`（AnimatedContent 的 `AnimatedVisibilityScope`）都非空才挂 `sharedBounds`；后者只在 `AnimatedContent` content（1222 行 `this`）内提供。书架若常驻到 AnimatedContent 之外，拿不到 animated scope，共享元素会脱钩——这是不能直接照搬 Lumi 常驻架构的硬约束。
+    - **两条候选路径（待决策）**：A. 现有框架内加固返回定位时序（按索引先滚位再坐标校正 + 打断反转检查），改动小、不动架构，但不保证彻底消除屏外飞出；B. 对齐 Lumi 自研书架↔阅读转场状态机、书架常驻，工作量大、跨官方 scope 限制需实测。
+    - 挂钩现状：网格 `BookCellFlat` 整格 `sharedBookCover`（3781）；列表行共享节点挂 60×80 封面 Box（4099），整行 Row 未包裹；3D 桌面 `ShelfDeskHost` 自绘 Canvas，不参与官方 sharedBounds。
+    - 待办：先在模拟器补 6+ 本样本复现屏外飞出（当前仅 2 本都在首屏，无法复现）；未出包、未递增版本号。
+
+  - [x] **三十四轮：更换启动图标（对齐 Lumi adaptive 三层结构，2027-01-02）**：
+    - **源图**：用户上传 1536×1536 WebP（浅粉底 + 深墨绿「屋顶盖/翻开书本」图形，纸雕阴影），归档 `iconsrc/source.webp`。
+    - **结构（对齐 Lumi ic_launcher_background/foreground/monochrome）**：
+      - 背景矢量：`drawable/ic_launcher_background_light.xml`（白天 #FFFEF1EF 浅粉）、`ic_launcher_background_dark.xml`（黑夜 #FF1F2B28 深墨绿），108dp 铺满。
+      - adaptive 描述：`mipmap-anydpi-v26/ic_launcher.xml`（白天 bg=light）、`mipmap-night-anydpi-v26/ic_launcher.xml`（黑夜 bg=dark）；foreground/monochrome 均 `@mipmap/ic_launcher_foreground`。
+      - 前景透明底位图：`mipmap-{mdpi,hdpi,xhdpi,xxhdpi,xxxhdpi}/ic_launcher_foreground.png` 墨绿 #296158；`mipmap-night-*/` 暖白 #F2EDE7；密度 108/162/216/324/432px，前景占安全区 62% 居中。
+    - **旧图清理**：删除旧传统整图 `mipmap-*/ic_launcher.png`（白天/黑夜各 5 密度）；Manifest `android:icon/roundIcon` 仍 `@mipmap/ic_launcher`，未改。minSdk 26，无需旧整图兜底。
+    - **生成脚本**：`iconsrc/gen_icons.py`（掩膜抠图→包围盒→白天/黑夜反色→各密度透明底前景），已复跑通过；`processDebugResources` BUILD SUCCESSFUL。
+    - **验证（emulator-5554，两套均过）**：`cmd uimode night no/yes` 分别全新安装（卸载再装，排除 launcher 图标缓存）后进抽屉核对——白天版浅粉底 `#FEF1EF`+墨绿 `#296158` 图形、黑夜版深墨绿底 `#1F2B28`+暖白 `#F2EDE7` 图形，图形完整居中；前景像素与 aapt xmltree 编译后引用核对无误（anydpi→light 0x7f040012，night-anydpi→dark 0x7f040011），书架业务无异常。注意：切换日夜模式后若不重装，launcher/包管理会残留旧图标缓存，需卸载重装才刷新。monochrome 当前复用前景位图，Android13+ 主题图标可着色性未深究。
+    - 未递增版本号、未出 release；待出包指令统一打 R8 混淆包。
+
+  - [~] **三十五轮：书架↔详情/阅读 一镜到底框架内加固（路径 A，2027-01-02）**：
+    - **决策**：两条候选路径拍板 A——现有官方 Compose `SharedTransition` 框架内加固，不引 Lumi 自研转场状态机、不把书架常驻到 AnimatedContent 之外。硬约束：`sharedBookCover` 要求 `LocalAppSharedScope`+`LocalAppAnimatedScope` 同时非空，后者只在 AnimatedContent content 内提供，书架常驻外部会脱钩，故不照搬 Lumi 常驻架构。
+    - **四端共享 key 统一 `cover:<bookId>`（已复核挂钩）**：网格 BookCellFlat（整格 fillMaxSize）、列表 BookRows（60×80 封面 Box，挂内部封面非整行 Row）、详情 DetailHead（96×133）、阅读 ReaderCoverLayer（整屏 fillMaxSize），四端同在 SharedTransitionLayout + AnimatedContent 内。列表行无拖拽重排（仅 editMode 选中），回写无需 isDrag 保护；网格格回写已有 `!isDrag` 跳过脏坐标。3D 桌面 ShelfDeskHost 自绘 Canvas，不走官方 sharedBounds，本轮不覆盖。
+    - **① 返回定位时序加固（App.kt LibScreen）**：
+      - 原两个并行 effect（独立恢复滚动 + 定位）合并为一个，避免两次 `scrollTo` 互相覆盖；新增 `scrollRestored` 标记，本组合只恢复一次离开书架时记录的 `ShelfState.scroll`，防止定位 effect 重跑把已滚好位置反复拉回。
+      - 定位 effect 补可见性判断：`novels.none { it.id == id }`（目标被删/筛选隐藏）则放弃定位，不拿残留坐标去滚；`winTop ?: return`、`containerH/containerTop/maxValue` 未就绪等下一帧兜底保留。
+      - 残留坐标清理 effect：`shownLoose`+`shownGroups`（含组内 `Library.booksIn` 全部书 id）为可见集，把不在可见集的旧 top 从 `bookPos` 移除；keys 先 `toList()` 快照再删，避免边遍历边改。修复了分组场景下组内书坐标被误清的问题。
+      - 定位口径：普通 Column（非 LazyList），格子 window 坐标反推内容偏移 `contentTop = winTop - containerTop + scrollState.value`，不在 `[cur, cur+containerH]` 内则 `scrollTo(contentTop - padPx)`；日志关键词 `[shelf] 定位回书架书`。
+    - **② 打断反转对称核对（代码核对，未改结构）**：`CoverBoundsTransform` 进出场复用同一 `tween(500, FastOutSlowInEasing)`，框架打断时从当前插值位置反向动画，位形对称。ReaderCoverLayer 进入 0→1 tween 500 交叉淡出（coverFade 0.30/0.16），退出 `snapTo(1f)` dissolve=0 全显缩回。**遗留观察项**：进入中途被打断返回时，封面层 alpha 从半隐 snap 跳全显存在跳变，是否改平滑 animateTo 待真机目视观感后定，本轮未擅自改（最小修改边界）。
+    - **③ 列表模式共享挂钩复核**：见上四端挂钩，列表封面 Box 共享节点位置正确，无脱钩。
+    - **编译/装机回归（emulator-5554）**：`assembleDebug` BUILD SUCCESSFUL；debug 包装机，书架空态 + 四格 dock 正常显示、app 进程存活无崩溃。日志里一条 Segmentation fault 栈来自 shell `toybox grep`（regexec/mstep），非应用 SIGSEGV。
+    - **未完成验收**：模拟器重装后应用数据清空、授权映射丢失，SAFE 选择器多选行为不稳定（tap 呈单选），未能凑够 6+ 本样本复现"点开最后一本返回封面飞出屏外"场景；多书屏外定位目视验收留待真机/样本补齐后进行。
+    - **遗留边界**：分组视图下目标书所在组未展开、格子不渲染时无坐标（winTop=null 兜底返回），不自动切回"全部"（属行为变更，待拍板）。未递增版本号、未出 release；待出包指令统一打 R8 混淆包并清 dist 旧包。

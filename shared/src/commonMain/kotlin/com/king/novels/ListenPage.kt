@@ -65,22 +65,17 @@ fun ListenPage(onClose: () -> Unit) {
     val ink = Jin.ink
     var board by remember { mutableStateOf(false) }
     var picker by remember { mutableStateOf(false) }
-
-    if (picker) {
-        ChapterPicker(onClose = { picker = false })
-    }
-    if (board) {
-        TtsSettingsSheet(paper = paper, ink = ink, accent = Jin.ember) { board = false }
-    }
+    val backdrop = rememberPageBackdrop()
 
     PlatformBackHandler(onBack = onClose)
 
     Box(Modifier.fillMaxSize().background(paper)) {
         // 顶部：返回 + 标题（统一 MdTopBar 规格）
-        MdTopBar(title = "听书", onBack = onClose)
+        MdTopBar(title = "听书", onBack = onClose, backdrop = backdrop)
 
         Column(
-            Modifier.fillMaxSize().padding(horizontal = 26.dp).padding(top = 54.dp, bottom = 26.dp),
+            Modifier.fillMaxSize().pageBackdropRecord(backdrop)
+                .padding(horizontal = 26.dp).padding(top = 54.dp, bottom = 26.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Spacer(Modifier.height(6.dp))
@@ -212,6 +207,14 @@ fun ListenPage(onClose: () -> Unit) {
             }
         }
     }
+
+    // 弹层最后声明、压在主页面之上，避免被主 Box 盖住只在节点树里可见
+    if (board) {
+        TtsSettingsSheet(paper = paper, ink = ink, accent = Jin.ember) { board = false }
+    }
+    if (picker) {
+        ChapterPicker(onClose = { picker = false })
+    }
 }
 
 @Composable
@@ -219,9 +222,9 @@ private fun CoverBox() {
     val bmp = Covers.bitmap(Read.bookId)
     Box(
         Modifier.size(width = 152.dp, height = 202.dp)
-            .shadow(16.dp, RoundedCornerShape(8.dp))
-            .background(Jin.card, RoundedCornerShape(8.dp))
-            .border(1.dp, Jin.ink.copy(alpha = 0.07f), RoundedCornerShape(8.dp)),
+            .shadow(16.dp, RoundedCornerShape(0.dp))
+            .background(Jin.card, RoundedCornerShape(0.dp))
+            .border(1.dp, Jin.ink.copy(alpha = 0.07f), RoundedCornerShape(0.dp)),
         contentAlignment = Alignment.Center
     ) {
         if (bmp != null) {

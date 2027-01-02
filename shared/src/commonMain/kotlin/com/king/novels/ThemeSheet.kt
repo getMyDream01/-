@@ -206,13 +206,13 @@ internal fun ThemeSheet(
                     pickTextFile { f ->
                         if (f != null) {
                             val nt = ReadThemes.importText(f.text)
-                            if (nt == null) AppLog.i("theme", "导入失败：不是烬读主题文件")
+                            if (nt == null) AppLog.i("theme", "导入失败：不是悦听主题文件")
                             else onClose()
                         }
                     }
                 }
                 ThemeAction("导出", Icons.Outlined.FileUpload, p, Modifier.weight(1f)) {
-                    saveTextFile("烬读主题-${target.title}.txt", target.export()) { ok ->
+                    saveTextFile("悦听主题-${target.title}.txt", target.export()) { ok ->
                         AppLog.i("theme", "导出「${target.title}」 = $ok")
                     }
                 }

@@ -9,7 +9,10 @@ import kotlin.math.abs
 import com.king.novels.mobi.MobiExtract
 
 @Serializable
-data class StoredChapter(val title: String, val body: String)
+data class StoredChapter(val title: String, val body: String, val isVolume: Boolean = false)
+
+/** 带字符偏移的切章结果：start/len 基于归一化后纯文本，读取时按同一规则归一化后 substring 截取 */
+data class StoredChapOff(val title: String, val start: Int, val len: Int, val isVolume: Boolean = false)
 
 @Serializable
 data class ChapterMeta(
@@ -18,7 +21,11 @@ data class ChapterMeta(
     val len: Int = 0,
     val chars: Int = 0,
     /** epub/mobi 章定位：留盘原文件里的相对路径（可带 #锚点）；txt 留空走字节偏移 */
-    val href: String = ""
+    val href: String = "",
+    /** 该条目是一卷（卷标题），而非普通章 */
+    val isVolume: Boolean = false,
+    /** 目录层级，从 1 起；1 为顶级章/卷，2+ 为更深嵌套。0 为旧缓存兜底 */
+    val level: Int = 0
 )
 
 @Serializable
@@ -131,27 +138,10 @@ object Library {
         return books().filter { it.id in h }
     }
 
-    // ── 私密书架：只在解锁后可见，书架默认把它们藏起来 ──────────────────
-    fun privateIds(): Set<String> = idSet("shelfPrivate")
-
-    fun isPrivate(id: String): Boolean = id in privateIds()
-
-    fun setPrivate(id: String, v: Boolean) {
-        val s = privateIds().toMutableSet()
-        if (v) s += id else s -= id
-        Prefs.put("shelfPrivate", s.joinToString(","))
-    }
-
-    fun privateBooks(): List<LibBook> {
-        val p = privateIds()
-        return books().filter { it.id in p }
-    }
-
     fun asNovels(): List<NovelInfo> {
         val hidden = hiddenIds()
-        val priv = privateIds()
         val pin = pinnedIds()
-        val list = books().filter { it.id !in hidden && it.id !in priv }.filter { b ->
+        val list = books().filter { it.id !in hidden }.filter { b ->
             // 书架筛选：全部 / 在读 / 未读 / 已读完（Preference 里存着，改完重算书架）
             when (shelfFilter()) {
                 "read" -> progress(b.id)?.let { it.percent >= 99.5f } == true
@@ -220,7 +210,7 @@ object Library {
         if (b.kind == "local") {
             val idx = localIndex(id) ?: return legacyChapters(id)
             return idx.mapIndexed { i, c ->
-                ChapterInfo(i, i + 1, BookParser.repairStored(c.title), "local", c.chars, "书库", "")
+                ChapterInfo(i, i + 1, BookParser.repairStored(c.title), "local", c.chars, "书库", "", isVolume = c.isVolume, level = c.level)
             }
         }
         if (b.kind == "pdf" || b.kind == "img") {
@@ -255,16 +245,41 @@ object Library {
             if (b.srcRel.isNotBlank()) {
                 val idx = localIndex(id) ?: return@withContext null
                 val m = idx.getOrNull(index) ?: return@withContext null
+                // 指纹维度磁盘元数据缓存：进程重启/切书回来免重复解析 HTML→段模型；原文件被替换后指纹自动失效
+                val fp = resolveBookFingerprint(fsAbsolutePath(b.srcRel) ?: "")
+                if (fp.reliable) {
+                    cacheReadMeta("epub_chapter_v#$index", fp)?.let { payload ->
+                        runCatching { libJson.decodeFromString<RChap>(payload) }.getOrNull()?.let {
+                            chapCache[ck] = it
+                            return@withContext it
+                        }
+                    }
+                }
                 if (m.href == COVER_CHAPTER_MARK) {
                     val r = RChap(index, BookParser.repairStored(m.title), COVER_CHAPTER_MARK)
                     chapCache[ck] = r
                     return@withContext r
                 }
+                var rich = ChapterRich()
+                var paras: List<RichPara> = emptyList()
                 val body = when {
                     m.href.startsWith("idx:") -> {
                         val out = mobiOut(id, b.srcRel) ?: return@withContext null
                         val srcIdx = m.href.removePrefix("idx:").toIntOrNull() ?: index
-                        BookParser.mobiTocChapter(out, srcIdx)
+                        val html = out.cleanedHtml(srcIdx)
+                        paras = runCatching { parseEpubParas(html, "") }.getOrDefault(emptyList())
+                        val imgN = paras.count { it is RichPara.ImagePara }
+                        val rels = paras.filterIsInstance<RichPara.ImagePara>().joinToString { it.image.rel }
+                        val linkRuns = paras.filterIsInstance<RichPara.TextPara>()
+                            .flatMap { p -> p.runs.filter { it.link != null }.map { it.link!! } }
+                        AppLog.i("chapter", "mobi ch=$index「${m.title}」 html=${html.length} head=${html.take(120)} paras=${paras.size} img=$imgN rels=[$rels] links=[${linkRuns.joinToString()}]")
+                        BookParser.plainText(html)
+                    }
+                    m.href == "txt:off" -> {
+                        val text = plainTextBook(id, b.srcRel) ?: return@withContext null
+                        val s = m.start.coerceIn(0, text.length)
+                        val e = (m.start + m.len).coerceIn(s, text.length)
+                        text.substring(s, e)
                     }
                     m.href.startsWith("txt:") -> {
                         val list = textParsedBook(id, b.src, b.srcRel) ?: return@withContext null
@@ -273,11 +288,16 @@ object Library {
                     }
                     else -> {
                         val zip = epubZip(id, b.srcRel) ?: return@withContext null
+                        rich = BookParser.epubChapterRich(zip, m.href)
+                        paras = BookParser.epubChapterParas(zip, m.href)
                         BookParser.epubChapterText(zip, m.href)
                     }
                 }
-                val r = RChap(index, BookParser.repairStored(m.title), BookParser.repairStored(body))
+                val r = RChap(index, BookParser.repairStored(m.title), BookParser.repairStored(body), isVolume = m.isVolume, rich = rich, paras = paras)
                 chapCache[ck] = r
+                if (fp.reliable) {
+                    runCatching { cacheWriteMeta("epub_chapter_v#$index", fp, libJson.encodeToString(r)) }
+                }
                 return@withContext r
             }
             val idx = localIndex(id)
@@ -287,7 +307,7 @@ object Library {
                 val s = m.start.coerceIn(0, text.length)
                 val e = (m.start + m.len).coerceIn(s, text.length)
                 // 早先导入的书里存的就是乱码，读的时候顺手纠回来
-                val r = RChap(index, BookParser.repairStored(m.title), BookParser.repairStored(text.substring(s, e)))
+                val r = RChap(index, BookParser.repairStored(m.title), BookParser.repairStored(text.substring(s, e)), isVolume = m.isVolume)
                 chapCache[ck] = r
                 return@withContext r
             }
@@ -318,6 +338,51 @@ object Library {
     private var zipCacheId = ""
     private var zipCache: Map<String, ByteArray>? = null
 
+    /** 章节图片字节缓存（bookId#rel → bytes），LRU 上限；切书/清缓存放掉 */
+    private val imageCache = object : LinkedHashMap<String, ByteArray>(12, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ByteArray>?): Boolean = size > 12
+    }
+
+    /** 懒加载书：按 rel 取章节图片字节（epub 条目 / mobi 内嵌 record）；失败返回 null。后台线程调，不卡主线程 */
+    fun chapterImage(id: String, rel: String): ByteArray? {
+        if (rel.isBlank()) return null
+        val b = book(id) ?: return null
+        if (b.srcRel.isBlank()) return null
+        val key = "$id#$rel"
+        imageCache[key]?.let { return it }
+        val bytes = when {
+            rel.startsWith("recindex:") || rel.startsWith("kindle:") || rel.startsWith("resource:") -> {
+                val out = mobiOut(id, b.srcRel) ?: run { AppLog.i("img", "mobiOut 失败 rel=$rel"); return null }
+                out.book?.getResourceByHref(rel)
+            }
+            else -> {
+                val raw = fsReadBytes(b.srcRel) ?: return null
+                unzipEntry(raw, rel)
+            }
+        }
+        if (bytes == null) { AppLog.i("img", "取流失败 rel=$rel book=${id}"); return null }
+        imageCache[key] = bytes
+        AppLog.i("img", "取流成功 rel=$rel ${bytes.size}B")
+        return bytes
+    }
+
+    /** 正文目录页锚点跳转：按目录 href（filepos/kindle:pos）反查 mobi 章节序号；找不到返回 null。 */
+    fun mobiChapterIndexByHref(id: String, target: String): Int? {
+        val b = book(id) ?: return null
+        if (b.srcRel.isBlank()) return null
+        val out = mobiOut(id, b.srcRel) ?: return null
+        val tp = fileposOf(target) ?: return null
+        out.hrefs.forEachIndexed { i, h ->
+            if (fileposOf(h) == tp) return i
+        }
+        return null
+    }
+
+    private fun fileposOf(h: String): Int? {
+        if (!h.startsWith("filepos:")) return null
+        return h.removePrefix("filepos:").trimStart('0').toIntOrNull()
+    }
+
     private fun epubZip(id: String, srcRel: String): Map<String, ByteArray>? {
         if (id == zipCacheId) return zipCache
         val bytes = fsReadBytes(srcRel) ?: return null
@@ -330,13 +395,24 @@ object Library {
     /** 懒加载书：留盘 mobi 骨架解析结果（按书缓存，切书/清缓存时放掉） */
     private var mobiCacheId = ""
     private var mobiCache: MobiExtract.Out? = null
+    private val mobiLock = Any()
 
-    private fun mobiOut(id: String, srcRel: String): MobiExtract.Out? {
-        if (id == mobiCacheId) return mobiCache
-        val bytes = fsReadBytes(srcRel) ?: return null
-        mobiCache = MobiExtract.extract(bytes)
+    private fun mobiOut(id: String, srcRel: String): MobiExtract.Out? = synchronized(mobiLock) {
+        if (id == mobiCacheId) return@synchronized mobiCache
+        mobiCache?.book?.close()
+        val raf = mobiOpenRandomAccess(srcRel) ?: run {
+            mobiCacheId = ""; mobiCache = null
+            return@synchronized null
+        }
+        val out = MobiExtract.extractSource(raf)
+        if (out == null) {
+            raf.close()
+            mobiCacheId = ""; mobiCache = null
+            return@synchronized null
+        }
+        mobiCache = out
         mobiCacheId = id
-        return mobiCache
+        mobiCache
     }
 
     /** 懒加载书：文本类整本解析结果（章节标题+正文，按书缓存，切书/清缓存时放掉） */
@@ -351,6 +427,18 @@ object Library {
         return textParsed
     }
 
+    /** 纯文本按章偏移截取：解码归一化后的整本书文本（按书缓存，不切章） */
+    private var plainTextId = ""
+    private var plainText = ""
+
+    private fun plainTextBook(id: String, srcRel: String): String? {
+        if (id == plainTextId && plainText.isNotEmpty()) return plainText
+        val bytes = fsReadBytes(srcRel) ?: return null
+        plainText = BookParser.decodePlain(bytes)
+        plainTextId = id
+        return plainText
+    }
+
     /** 「缓存清理」页要看的内存占用：章节几章、正文几份 */
     fun chapterCacheCount(): Int = chapCache.size
     fun textCacheCount(): Int = (if (textCache.isNotEmpty()) 1 else 0) + (if (textCache2.isNotEmpty()) 1 else 0)
@@ -362,8 +450,11 @@ object Library {
         textCache2Id = ""; textCache2 = ""
         idxCacheId = ""; idxCache = null
         zipCacheId = ""; zipCache = null
+        imageCache.clear()
+        mobiCache?.book?.close()
         mobiCacheId = ""; mobiCache = null
         textParsedId = ""; textParsed = null
+        plainTextId = ""; plainText = ""
         AppLog.i("cache", "清空章节/正文/目录内存缓存")
     }
 
@@ -568,6 +659,9 @@ object Library {
         if (!writeLocal(id, chapters)) return Result.failure(Exception("正文写不下"))
         // 换掉正文以后旧的章节缓存和整本缓存全作废，否则阅读页还会吐出原来的乱码
         chapCache.clear()
+        old.srcRel.takeIf { it.isNotBlank() }?.let {
+            fsAbsolutePath(it)?.let { p -> runCatching { cacheInvalidate(p) } }
+        }
         textCacheId = ""; textCache = ""
         textCache2Id = ""; textCache2 = ""
         idxCacheId = ""; idxCache = null
@@ -587,7 +681,7 @@ object Library {
         val sb = StringBuilder()
         val meta = ArrayList<ChapterMeta>(chapters.size)
         chapters.forEach { c ->
-            meta.add(ChapterMeta(c.title, sb.length, c.body.length, c.body.count { !it.isWhitespace() }))
+            meta.add(ChapterMeta(c.title, sb.length, c.body.length, c.body.count { !it.isWhitespace() }, isVolume = c.isVolume))
             sb.append(c.body).append('\n')
         }
         val key = keyOf(id)
@@ -639,8 +733,17 @@ object Library {
         val key = keyOf(id)
         val srcRel = "books/$key/src.$ext"
         if (!fsWriteBytes(srcRel, bytes)) return Result.failure(Exception("原文件存不下"))
-        val meta = doc.entries.map { ChapterMeta(it.title, href = it.href) }
-        if (!fsWrite("books/$key/index.json", libJson.encodeToString(meta))) return Result.failure(Exception("目录存不下"))
+        val meta = doc.entries.map {
+            ChapterMeta(
+                it.title, start = it.start, len = it.len, chars = it.len,
+                href = it.href, isVolume = it.isGroup, level = it.level
+            )
+        }
+        if (!fsWrite("books/$key/index.json", libJson.encodeToString(meta))) {
+            // 回滚半成品：原文件已落盘但目录没写成，删掉残留，别在书库里留一本打不开的空壳
+            fsDelete(srcRel)
+            return Result.failure(Exception("目录存不下"))
+        }
         // 旧格式残留清掉，避免被当成 body.txt 偏移链路读
         fsDelete("books/$key/body.txt")
         fsDelete("books/$key.json")
@@ -931,7 +1034,10 @@ object Library {
         fsDelete("books/${keyOf(id)}.json")
         fsDelete("books/${keyOf(id)}/index.json")
         fsDelete("books/${keyOf(id)}/body.txt")
-        if (srcRel.isNotBlank()) fsDelete(srcRel)
+        if (srcRel.isNotBlank()) {
+            fsAbsolutePath(srcRel)?.let { runCatching { cacheInvalidate(it) } }
+            fsDelete(srcRel)
+        }
         Prefs.put("progress:$id", "")
         Prefs.put("imgKind:${keyOf(id)}", "")
         Prefs.put("imgPages:${keyOf(id)}", "")
@@ -1098,41 +1204,67 @@ private val chapterHeadNum = Regex(
 )
 private val tocHead = Regex("^(?:目录|目次|目 录|CONTENTS|Contents)$")
 
-private fun isHeadLine(t: String): Boolean =
-    t.length in 2..80 && (
-        Regu.isChapterHead(t) || chapterHead.matches(t) || chapterHeadEn.matches(t) ||
-            (chapterHeadMisc.matches(t) && t.length <= 20) ||
-            (chapterHeadNum.matches(t) && t.length <= 30)
-        )
+
 
 /** 按「第X章」这类标题行切章；没有标题就整本当一章 */
-fun splitChapters(raw: String): List<StoredChapter> {
-    val text = raw.replace("\r\n", "\n").replace('\r', '\n').removePrefix("\uFEFF")
+fun splitChapters(raw: String): List<StoredChapter> =
+    splitChaptersWithOff(raw).map { StoredChapter(it.title, it.bodyText(raw), it.isVolume) }
+
+/**
+ * 带字符偏移切章：产出每章在归一化纯文本里的 [start, len)。
+ * 偏移基于 [splitChaptersWithOff] 内部归一化后的文本；读取侧须按同一规则归一化后再 substring。
+ */
+fun splitChaptersWithOff(raw: String): List<StoredChapOff> {
+    val text = BookParser.normalizePlain(raw)
     val lines = text.split("\n")
-    val heads = mutableListOf<Pair<Int, String>>()
-    var tocStart = -1
-    var tocEnd = -1
+    val lineStart = IntArray(lines.size)
+    var acc = 0
+    for (i in lines.indices) { lineStart[i] = acc; acc += lines[i].length + 1 }
+    fun lineToRange(from: Int, to: Int): IntRange {
+        val s = if (from < lines.size) lineStart[from] else text.length
+        val e = when {
+            to <= 0 -> s
+            to > lines.size -> text.length
+            else -> lineStart[to - 1] + lines[to - 1].length
+        }
+        return s..e.coerceAtLeast(s)
+    }
+    /** 裁掉区间前后空白，返回（绝对起点，裁后正文） */
+    fun trimmed(range: IntRange): Pair<Int, String> {
+        var s = range.first
+        var e = range.last
+        while (s < e && text[s].isWhitespace()) s++
+        while (e > s && text[e - 1].isWhitespace()) e--
+        return s to text.substring(s, e)
+    }
+    // 开头一块样本先选一条最贴合的目录规则（对齐 Legado）；选中后只用这一条判标题，不再并列匹配
+    val selected = Regu.pickTocRule(text.take(20000))
+    fun isHead(t: String): Boolean = when {
+        selected != null && Regu.matchHead(selected, t) -> true
+        else -> chapterHead.matches(t) || chapterHeadEn.matches(t) ||
+            (chapterHeadMisc.matches(t) && t.length <= 20) ||
+            (chapterHeadNum.matches(t) && t.length <= 30)
+    }
+    val heads = mutableListOf<Triple<Int, String, Boolean>>()
     lines.forEachIndexed { i, line ->
         val t = line.trim()
         if (t.isEmpty()) return@forEachIndexed
-        if (t.length <= 12 && tocHead.matches(t)) {
-            if (tocStart < 0) tocStart = i
-            return@forEachIndexed
-        }
+        if (t.length <= 12 && tocHead.matches(t)) return@forEachIndexed
         if (t.startsWith("#")) {
-            heads += i to t.trimStart('#').trim()
+            heads += Triple(i, t.trimStart('#').trim(), false)
             return@forEachIndexed
         }
-        if (isHeadLine(t)) heads += i to t
+        val vol = selected != null && Regu.matchVolume(selected, t)
+        if (isHead(t) || vol) heads += Triple(i, t, vol)
     }
     if (heads.isEmpty()) {
-        val body = text.trim()
+        val (bs, body) = trimmed(0..text.length)
         if (body.isEmpty()) return emptyList()
         // 一个章节标题都认不出来时，按「无规则匹配章节分割字数」硬切
         // （阅读界面里可调，默认 3000 字一段），免得整本变成一章、翻页卡死
         val step = (Prefs.get("splitChars", "3000").toIntOrNull() ?: 3000).coerceIn(800, 20000)
-        if (body.length <= step * 1.5) return listOf(StoredChapter("正文", body))
-        val cut = mutableListOf<StoredChapter>()
+        if (body.length <= step * 1.5) return listOf(StoredChapOff("正文", bs, body.length))
+        val cut = mutableListOf<StoredChapOff>()
         var i = 0
         var n = 0
         while (i < body.length) {
@@ -1143,8 +1275,13 @@ fun splitChapters(raw: String): List<StoredChapter> {
                     ?: body.lastIndexOf('\n', end).takeIf { it > i + step / 2 }
                 if (win != null) end = win + 1
             }
+            val rawSeg = body.substring(i, end)
+            val seg = rawSeg.trim()
+            val head = seg.firstOrNull()
+            val relHead = if (head != null) rawSeg.indexOf(head) else 0
+            val segStart = bs + i + relHead
             n++
-            cut += StoredChapter("第 ${n} 段", body.substring(i, end).trim())
+            cut += StoredChapOff("第 ${n} 段", segStart, seg.length)
             i = end
         }
         AppLog.i("scan", "无章节标题 → 按 $step 字切成 ${cut.size} 段")
@@ -1152,31 +1289,42 @@ fun splitChapters(raw: String): List<StoredChapter> {
     }
 
     // 开头那段「目录」里逐条列标题、每条底下没有正文，算作重复项
-    fun bodyOf(k: Int): String {
+    fun rangeOf(k: Int): IntRange {
         val from = heads[k].first + 1
         val to = if (k + 1 < heads.size) heads[k + 1].first else lines.size
-        return if (to <= from) "" else lines.subList(from, to).joinToString("\n").trim()
+        return lineToRange(from, to)
     }
 
-    val out = mutableListOf<StoredChapter>()
+    val out = mutableListOf<StoredChapOff>()
     val head = heads.first()
     if (head.first > 0) {
-        val pre = lines.subList(0, head.first).joinToString("\n").trim()
-        if (pre.isNotEmpty() && pre.length > 40) out += StoredChapter("卷首", pre)
+        val (ps, pre) = trimmed(lineToRange(0, head.first))
+        if (pre.isNotEmpty() && pre.length > 40) out += StoredChapOff("卷首", ps, pre.length)
     }
     heads.forEachIndexed { k, h ->
-        val body = bodyOf(k)
+        val (rs, body) = trimmed(rangeOf(k))
+        if (h.third) {
+            // 卷标题独立成条目（卷名下可无正文），目录里作层级标记
+            out += StoredChapOff(h.second.take(60), rs, body.length, isVolume = true)
+            return@forEachIndexed
+        }
         if (body.isEmpty()) return@forEachIndexed
         // 目录式的条目：正文只有一两行且紧接下一个标题，跳过，等真正的同名标题
         if (body.length < 40 && k + 1 < heads.size && body.count { it == '\n' } <= 1 &&
-            out.isNotEmpty() && out.last().body.length > 200
+            out.isNotEmpty() && out.last().len > 200
         ) {
-            out[out.lastIndex] = out.last().let { StoredChapter(it.title, it.body + "\n" + h.second + "\n" + body) }
+            // 偏移链路下短目录条目不并入上一章文本区间，保留上一章区间不变，避免截取越界
             return@forEachIndexed
         }
-        out += StoredChapter(h.second.take(60), body)
+        out += StoredChapOff(h.second.take(60), rs, body.length)
     }
     return out
+}
+
+/** 按偏移从归一化纯文本里取回章节正文（供旧链路 StoredChapter 映射用） */
+private fun StoredChapOff.bodyText(raw: String): String {
+    val text = BookParser.normalizePlain(raw)
+    return text.substring(start, (start + len).coerceAtMost(text.length))
 }
 
 /** 数字转中文序号：1→一，11→十一，20→二十，99→九十九 */
@@ -1214,7 +1362,7 @@ fun fitChapters(src: List<StoredChapter>, maxLen: Int = 6000): List<StoredChapte
         parts.forEachIndexed { j, p ->
             if (p.isEmpty()) return@forEachIndexed
             val suffix = if (parts.size > 1) "（${numCn(j + 1)}）" else ""
-            out += StoredChapter(c.title.take(50) + suffix, p)
+            out += StoredChapter(c.title.take(50) + suffix, p, isVolume = c.isVolume)
         }
     }
     // 同名章再挂个次序，不然目录里一排看不出区别
@@ -1222,7 +1370,7 @@ fun fitChapters(src: List<StoredChapter>, maxLen: Int = 6000): List<StoredChapte
     out.forEach { c ->
         val k = seen[c.title] ?: 0
         seen[c.title] = k + 1
-        dedup += if (k == 0) c else StoredChapter(c.title + "·" + numCn(k + 1), c.body)
+        dedup += if (k == 0) c else StoredChapter(c.title + "·" + numCn(k + 1), c.body, isVolume = c.isVolume)
     }
     return dedup
 }

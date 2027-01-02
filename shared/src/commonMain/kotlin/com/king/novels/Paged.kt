@@ -73,8 +73,23 @@ data class RPage(
     /** 这一页第一行在整章里的行号（划线按「章号 + 章内行号」记，换字号不跑偏） */
     val startLine: Int = 0,
     /** 这一页正文顶上还要让出的标题块（px）：只有印章标题的首页才有，其余页是 0 */
-    val titleBlock: Float = 0f
+    val titleBlock: Float = 0f,
+    /** 本页插图块（不参与文字选区/划线坐标反查） */
+    val images: List<PageImage> = emptyList()
 )
+
+/** 分页正文里的一张插图块：rel 取流，top/height 相对版心顶（px），绘制层按真实比例 Fit 居中。 */
+data class PageImage(
+    val rel: String,
+    val top: Float,
+    val height: Float,
+)
+
+/** 排版流项：文本行 或 插图块。 */
+private sealed interface FlowItem {
+    data class Text(val line: String, val end: Boolean) : FlowItem
+    data class Block(val rel: String, val height: Float) : FlowItem
+}
 
 /** 一页里所有尺寸都以 px 计，保证「每页固定行数、每行固定基线」 */
 data class PageMetrics(
@@ -191,6 +206,25 @@ private fun dropLeadingTitle(body: String, title: String): String {
 fun dropChapterTitleLine(body: String, title: String, hant: Boolean): String =
     dropLeadingTitle(body, if (hant) Hant.toTrad(title) else title)
 
+/** 富文本段模型（epub 解析）路径：首段 TextPara 文本等价章节标题时摘掉，口径对齐纯文本路径，避免顶部标题行与首段重复。 */
+fun dropFirstTitlePara(paras: List<RichPara>, title: String, hant: Boolean): List<RichPara> {
+    if (title.isBlank()) return paras
+    val first = paras.firstOrNull() ?: return paras
+    if (first !is RichPara.TextPara) return paras
+    val tt = if (hant) Hant.toTrad(title) else title
+    val head = first.text.trim()
+    if (head.isBlank()) return paras
+    val norm = { s: String ->
+        s.replace(Regex("[\\s\\u3000]"), "")
+            .replace(Regex("[《》〈〉\\[\\]【】\"'“”‘’()（）:：·—\\-]"), "")
+    }
+    val h = norm(head); val t = norm(tt)
+    if (t.isEmpty()) return paras
+    val same = h == t || h.endsWith(t) || t.endsWith(h) || h.contains(t) || t.contains(h)
+    if (!same || head.length > tt.length + 14) return paras
+    return paras.drop(1)
+}
+
 /** 按实测换行切行，再按固定行数装页 */
 fun layoutChapter(
     measurer: TextMeasurer,
@@ -198,7 +232,8 @@ fun layoutChapter(
     settings: ReaderSettings,
     metrics: PageMetrics,
     density: Density,
-    layoutDirection: LayoutDirection
+    layoutDirection: LayoutDirection,
+    bookId: String
 ): List<RPage> {
     // 封面章：正文只是个标记，不参与排版；整页封面大图由 PagedReader 封面分支单独铺
     if (ch.isCoverChapter()) return emptyList()
@@ -207,53 +242,67 @@ fun layoutChapter(
     val hantTitle = if (settings.hant) Hant.toTrad(ch.title) else ch.title
     val rawBody = if (settings.hant) Hant.toTrad(ch.body) else ch.body
     // 正文开头再写一遍章节名的，摘掉——标题只出现一次
-    // 替换净化在这里过一道：广告语、乱码、错别字按「我的 → 规则」里启用的规则改掉
-    val body = Regu.purify(if (settings.sameTitleDrop) dropLeadingTitle(rawBody, hantTitle) else rawBody)
-    val paras = paragraphsOf(body, settings.indent)
-    val all = mutableListOf<String>()
-    val endFlags = mutableListOf<Boolean>()
-    paras.forEach { p ->
+    // 替换净化在这里过一道：广告语、乱码、错别字按「我的 → 规则」里启用的规则改掉（仅全局＋当前书）
+    val body = Regu.purify(if (settings.sameTitleDrop) dropLeadingTitle(rawBody, hantTitle) else rawBody, bookId)
+    val availH = (metrics.textBottom - metrics.textTop).coerceAtLeast(metrics.lineH * 3)
+    val blockH = min(availH, with(density) { 320.dp.toPx() })
+    fun wrap(p: String): List<Pair<String, Boolean>> {
         val r = measurer.measure(
             AnnotatedString(p), style = style,
             constraints = Constraints(maxWidth = metrics.textW),
             layoutDirection = layoutDirection
         )
+        val out = ArrayList<Pair<String, Boolean>>(r.lineCount)
         for (i in 0 until r.lineCount) {
             val st = r.getLineStart(i)
             val en = r.getLineEnd(i, visibleEnd = true)
             if (en <= st) continue
             val line = p.substring(st, en).trimEnd()
-            if (line.isNotBlank()) {
-                all += line
-                endFlags += (i == r.lineCount - 1)
+            if (line.isNotBlank()) out += line to (i == r.lineCount - 1)
+        }
+        return out
+    }
+    val flow = mutableListOf<FlowItem>()
+    if (ch.paras.isNotEmpty()) {
+        dropFirstTitlePara(ch.paras, hantTitle, settings.hant).forEach { p ->
+            when (p) {
+                is RichPara.TextPara -> {
+                    val lead = if (settings.indent && p.style.indent && !p.style.quote &&
+                        p.style.align == ParaAlign.START
+                    ) "　　" else ""
+                    wrap(lead + p.text).forEach { flow += FlowItem.Text(it.first, it.second) }
+                }
+                is RichPara.ImagePara -> flow += FlowItem.Block(p.image.rel, blockH)
             }
         }
+    } else {
+        paragraphsOf(body, settings.indent).forEach { p ->
+            wrap(p).forEach { flow += FlowItem.Text(it.first, it.second) }
+        }
     }
-    if (all.isEmpty()) {
-        all += ""
-        endFlags += true
-    }
-    // 中文分行：行首不让断在收尾标点上，把那个标点挤回上一行（挤不下就算了）
+    if (flow.isEmpty()) flow += FlowItem.Text("", true)
+    // 中文分行：行首收尾标点挤回上一行（相邻文本行之间，挤不下就算了）
     if (settings.cnLineBreak) {
         val noLead = "。，、？！：；…—·」』）》”’"
-        for (i in 1 until all.size) {
-            val line = all[i]
-            if (line.isNotEmpty() && noLead.indexOf(line[0]) >= 0) {
-                val merged = all[i - 1] + line[0]
+        for (i in 1 until flow.size) {
+            val cur = flow[i]
+            val prev = flow[i - 1]
+            if (cur is FlowItem.Text && prev is FlowItem.Text && cur.line.isNotEmpty() &&
+                noLead.indexOf(cur.line[0]) >= 0
+            ) {
+                val merged = prev.line + cur.line[0]
                 val m = measurer.measure(
                     AnnotatedString(merged), style = style,
                     constraints = Constraints(maxWidth = metrics.textW),
                     layoutDirection = layoutDirection
                 )
                 if (m.lineCount == 1) {
-                    all[i - 1] = merged
-                    endFlags[i - 1] = false
-                    all[i] = line.substring(1)
+                    flow[i - 1] = FlowItem.Text(merged, prev.end)
+                    flow[i] = FlowItem.Text(cur.line.substring(1), cur.end)
                 }
             }
         }
     }
-    val availH = (metrics.textBottom - metrics.textTop).coerceAtLeast(metrics.lineH * 3)
     // 印章标题（只有本章首页有）：按实际量出来的标题高度让出版心顶部，其余页不占这块
     val tb = titleBlockPx(measurer, hantTitle, settings, metrics, density)
     val availFirst = (availH - tb).coerceAtLeast(metrics.lineH * 2)
@@ -263,31 +312,43 @@ fun layoutChapter(
     val pageLines = mutableListOf<MutableList<String>>()
     val pageEnds = mutableListOf<MutableList<Boolean>>()
     val pageOffs = mutableListOf<MutableList<Float>>()
+    val pageImages = mutableListOf<MutableList<PageImage>>()
     var curLines = mutableListOf<String>()
     var curEnds = mutableListOf<Boolean>()
     var curOffs = mutableListOf<Float>()
+    var curImgs = mutableListOf<PageImage>()
     var used = 0f
     var pageIdx = 0
-    for (i in all.indices) {
+    fun commitPage() {
+        pageLines += curLines; pageEnds += curEnds; pageOffs += curOffs; pageImages += curImgs
+        curLines = mutableListOf(); curEnds = mutableListOf(); curOffs = mutableListOf(); curImgs = mutableListOf()
+        used = 0f
+        pageIdx++
+    }
+    for (item in flow) {
         val cap = if (pageIdx == 0) availFirst else availH
-        val needTop = if (curLines.isNotEmpty() && curEnds.lastOrNull() == true) gapPx else 0f
-        val need = metrics.lineH + needTop
-        val tooMuch = curLines.isNotEmpty() && used + need > cap + 0.5f
-        if (tooMuch) {
-            pageLines += curLines; pageEnds += curEnds; pageOffs += curOffs
-            curLines = mutableListOf(); curEnds = mutableListOf(); curOffs = mutableListOf()
-            used = 0f
-            pageIdx++
+        when (item) {
+            is FlowItem.Text -> {
+                val needTop = if (curLines.isNotEmpty() && curEnds.lastOrNull() == true) gapPx else 0f
+                val need = metrics.lineH + needTop
+                if (used > 0f && used + need > cap + 0.5f) commitPage()
+                val top = used
+                curLines += item.line
+                curEnds += item.end
+                curOffs += top
+                used = top + metrics.lineH
+            }
+            is FlowItem.Block -> {
+                val needTop = if (curLines.isNotEmpty() && curEnds.lastOrNull() == true) gapPx else 0f
+                val need = item.height + needTop
+                if (used > 0f && used + need > cap + 0.5f) commitPage()
+                val top = used
+                curImgs += PageImage(item.rel, top, item.height)
+                used = top + item.height
+            }
         }
-        val top = if (curLines.isEmpty()) 0f else used
-        curLines += all[i]
-        curEnds += endFlags[i]
-        curOffs += top
-        used = top + metrics.lineH
     }
-    if (curLines.isNotEmpty()) {
-        pageLines += curLines; pageEnds += curEnds; pageOffs += curOffs
-    }
+    if (curLines.isNotEmpty() || curImgs.isNotEmpty()) commitPage()
     val total = pageLines.size.coerceAtLeast(1)
     // 每页第一行在章内的行号：往前累加，供划线查词换算
     val starts = IntArray(total)
@@ -305,7 +366,8 @@ fun layoutChapter(
             firstOfChapter = pi == 0,
             paraEnd = pageEnds.getOrElse(idx) { mutableListOf() }.toList(),
             offs = pageOffs.getOrElse(idx) { mutableListOf() }.toList(),
-            titleBlock = if (pi == 0) tb else 0f
+            titleBlock = if (pi == 0) tb else 0f,
+            images = pageImages.getOrElse(idx) { mutableListOf() }.toList()
         )
     }
 }
@@ -444,11 +506,31 @@ object PageBitmaps {
     }
 }
 
+/** 正文插图位图缓存：键 `bookId|rel`，LRU 留 16 张，换书/换章不撞。 */
+object PageImages {
+    internal val map = LinkedHashMap<String, ImageBitmap>()
+
+    fun clear() {
+        map.clear()
+    }
+}
+
+private fun cachedImage(bookId: String, rel: String): ImageBitmap? {
+    if (bookId.isBlank()) return null
+    val key = "$bookId|$rel"
+    PageImages.map[key]?.let { return it }
+    val bytes = Library.chapterImage(bookId, rel) ?: return null
+    val bmp = decodeImageBytes(bytes, maxSide = 1080) ?: return null
+    PageImages.map[key] = bmp
+    while (PageImages.map.size > 16) PageImages.map.remove(PageImages.map.keys.first())
+    return bmp
+}
+
 // ─────────────────────── 画一页 ───────────────────────
 
 private fun slotText(kind: String, ctx: SlotCtx): String = when (kind) {
-    "书名" -> ctx.book
-    "章节" -> ctx.chapter
+    "书名" -> ctx.book.take(15)
+    "章节" -> ctx.chapter.take(15)
     "页码" -> "${ctx.pageNo}/${ctx.pageTotal}"
     "进度" -> "${(ctx.percent * 100).toInt()}%"
     "时间" -> nowHm()
@@ -559,10 +641,14 @@ fun charX(lay: TextLayoutResult, len: Int, ch: Int): Float {
 /** 坐标落在哪个字上（页内行号 + 行内字序），整页共用的量法 */
 fun tkAt(lm: PageMetrics, pg: RPage, layouts: List<TextLayoutResult>, x: Float, y: Float): Tk {
     val rel = y - lm.textTop - pg.titleBlock
+    // 按每行中线找最近行（对称分界），避免上探/下探不对称窗口把行盒下半的手指判到上一行
     var line = -1
+    var best = Float.MAX_VALUE
     for (bi in pg.lines.indices) {
         val top = pg.offs.getOrElse(bi) { bi * lm.lineH }
-        if (rel >= top - lm.lineH * 0.15f && rel <= top + lm.lineH * 1.15f) { line = bi; break }
+        val center = top + lm.lineH * 0.5f
+        val d = abs(rel - center)
+        if (d < best) { best = d; line = bi }
     }
     if (line < 0) line = (rel / lm.lineH).roundToInt().coerceIn(0, pg.lines.lastIndex)
     val len = pg.lines.getOrElse(line) { "" }.length
@@ -602,7 +688,8 @@ fun renderPageBitmap(
     bg: ImageBitmap?,
     battery: Int,
     insetTop: Float = 0f,
-    insetBottom: Float = 0f
+    insetBottom: Float = 0f,
+    bookId: String = ""
 ): ImageBitmap {
     val metrics = pageMetrics(settings, size, density, insetTop, insetBottom)
     val bmp = ImageBitmap(size.width.coerceAtLeast(1), size.height.coerceAtLeast(1))
@@ -716,6 +803,23 @@ fun renderPageBitmap(
                 val y = metrics.textTop + page.titleBlock + page.offs.getOrElse(i) { i * metrics.lineH }
                 drawText(layouts[i], topLeft = Offset(metrics.left, y))
             }
+        }
+
+        // 正文插图：块高预留、按位图比例 Fit 居中，不拉伸变形
+        page.images.forEach { img ->
+            val bmp = cachedImage(bookId, img.rel) ?: return@forEach
+            val blockH = img.height
+            val ratio = bmp.width.toFloat() / bmp.height.coerceAtLeast(1)
+            var fitW = metrics.textW.toFloat()
+            var fitH = fitW / ratio
+            if (fitH > blockH) { fitH = blockH; fitW = fitH * ratio }
+            val dx = metrics.left + (metrics.textW - fitW) / 2f
+            val dy = metrics.textTop + page.titleBlock + img.top + (blockH - fitH) / 2f
+            drawImage(
+                image = bmp,
+                dstOffset = IntOffset(dx.toInt(), dy.toInt()),
+                dstSize = IntSize(fitW.toInt().coerceAtLeast(1), fitH.toInt().coerceAtLeast(1))
+            )
         }
 
         if (settings.footerOn) {
@@ -1297,9 +1401,10 @@ fun PagedReader(
     // 「我的 → 缓存清理」也能真的把这些图放掉
     val cache = PageBitmaps.map
     // 每帧都会查缓存，键前缀预先算好，别在绘制阶段反复拼字符串
-    val keyBase = remember(bookId, sizePx, settings, insetTop, insetBottom, Papers.id) {
+    val keyBase = remember(bookId, sizePx, settings, insetTop, insetBottom, Papers.id, Regu.ruleVersion) {
         // 键必须带 bookId：跨书同章号/同页号不能命中上一本排好的位图，否则换书后首屏会露出旧书画面
-        "$bookId:${settings.hashCode()}:${sizePx.width}x${sizePx.height}:${insetTop.toInt()}:${insetBottom.toInt()}:${Papers.id}"
+        // 规则版本号一并入键：净化/替换规则改动后旧位图自动失效，不会画出改规则前的旧文本
+        "$bookId:${settings.hashCode()}:${sizePx.width}x${sizePx.height}:${insetTop.toInt()}:${insetBottom.toInt()}:${Papers.id}:v${Regu.ruleVersion}"
     }
     fun bitmapOf(p: RPage): ImageBitmap? {
         if (sizePx.width < 10 || sizePx.height < 10) return null
@@ -1307,7 +1412,7 @@ fun PagedReader(
         cache[key]?.let {
             cache.remove(key); cache[key] = it; return it
         }
-        val bmp = renderPageBitmap(measurer, p, bookTitle, settings, sizePx, density, layoutDirection, bg, battery, insetTop, insetBottom)
+        val bmp = renderPageBitmap(measurer, p, bookTitle, settings, sizePx, density, layoutDirection, bg, battery, insetTop, insetBottom, bookId = bookId)
         cache[key] = bmp
         while (cache.size > 8) {
             val old = cache.keys.first()
@@ -1507,7 +1612,7 @@ fun PagedReader(
                     // 手指一动（dirn 起来或位移超 8dp）就作废
                     val longJob = scope.launch {
                         kotlinx.coroutines.delay(470L)
-                        if (!longFired && !busy && !lock && dirn == 0 && !PullBusy.on &&
+                        if (!longFired && !busy && !lock && dirn == 0 &&
                             travelled < 8f * density.density &&
                             (onPickRange != null || onPickTitle != null)
                         ) {
@@ -1572,7 +1677,7 @@ fun PagedReader(
                             if (!noAnim && dirn == 0 && abs(dxTotal) > slopPx &&
                                 // 下拉加书签这条手势是竖直的：竖直走得多的时候不认横滑，
                                 // 否则一往下拉就顺带把纸卷起来（用户说的「下拉过程中会左右滑动」）
-                                abs(dxTotal) > vMoved * 1.25f && !PullBusy.on
+                                abs(dxTotal) > vMoved * 1.25f
                             ) {
                                 dirn = if (dxTotal < 0) 1 else -1
                                 edge = (dirn > 0 && page >= pages.lastIndex && edgeNext == null) ||
@@ -1621,9 +1726,7 @@ fun PagedReader(
                         if (floatingUp) {
                             // 底部浮层开着：什么都不做
                         } else if (travelled > slopPx * 1.25f ||
-                            vMoved > 24f * density.density ||
-                            // 下拉书签会把位移吃掉，正文这边量不到 vMoved，靠时间窗挡住误开菜单
-                            PullBusy.justEnded()
+                            vMoved > 24f * density.density
                         ) {
                             // 什么都不做
                         } else if (panelOpen) onToggle() else {

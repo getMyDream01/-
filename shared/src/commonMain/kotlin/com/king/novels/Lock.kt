@@ -37,7 +37,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 /**
- * 应用锁：4 位数字。冷启动先过这一关；设了锁，私密书架才允许打开。
+ * 应用锁：4 位数字。冷启动先过这一关。
  * 只记在本机 Prefs，不联网、不上传。
  */
 object Lock {
@@ -80,7 +80,7 @@ fun LockScreen(onUnlock: () -> Unit) {
 
     Box(Modifier.fillMaxSize().background(Jin.paper), contentAlignment = Alignment.Center) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Text("烬读天下", fontFamily = FontFamily.Serif, fontSize = 22.sp,
+            Text("悦听", fontFamily = FontFamily.Serif, fontSize = 22.sp,
                 fontWeight = FontWeight.SemiBold, color = ink)
             Spacer(Modifier.height(6.dp))
             Text("输入四位密码", fontSize = 12.sp, color = ink.copy(alpha = 0.5f))
@@ -142,6 +142,7 @@ fun LockSetupPage(onBack: () -> Unit) {
     var input by remember { mutableStateOf("") }
     var tip by remember { mutableStateOf("") }
     val ink = Jin.ink
+    val backdrop = rememberPageBackdrop()
 
     PlatformBackHandler(onBack = onBack)
 
@@ -173,13 +174,14 @@ fun LockSetupPage(onBack: () -> Unit) {
         }
     }
 
-    Column(Modifier.fillMaxSize().background(Jin.paper).padding(horizontal = 18.dp)) {
-        MdTopBar(title = "应用锁", onBack = onBack)
+    Box(Modifier.fillMaxSize().background(Jin.paper)) {
+        Column(Modifier.fillMaxSize().pageBackdropRecord(backdrop)
+            .padding(horizontal = 18.dp).padding(top = 56.dp)) {
         Spacer(Modifier.height(18.dp))
         if (stage == 0) {
             Text(
-                if (Lock.hasCode()) "已开启：每次冷启动都要输入四位密码；私密书架也要用它进。"
-                else "没开。开一把四位数字锁，冷启动先过这一关，顺带守住私密书架。",
+                if (Lock.hasCode()) "已开启：每次冷启动都要输入四位密码。"
+                else "没开。开一把四位数字锁，冷启动先过这一关。",
                 fontSize = 12.sp, color = ink.copy(alpha = 0.6f)
             )
             Spacer(Modifier.height(16.dp))
@@ -244,68 +246,7 @@ fun LockSetupPage(onBack: () -> Unit) {
                 Spacer(Modifier.height(12.dp))
             }
         }
-    }
-}
-
-/** 私密书架：只有解锁后进得来；点一本直接读，右边一键移出私密 */
-@Composable
-fun PrivateShelfPage(onBack: () -> Unit, onOpen: (String) -> Unit) {
-    var ver by remember { mutableIntStateOf(0) }
-    val list = remember(ver) { Library.privateBooks() }
-    val ink = Jin.ink
-
-    PlatformBackHandler(onBack = onBack)
-
-    Column(Modifier.fillMaxSize().background(Jin.paper).padding(horizontal = 18.dp)) {
-        MdTopBar(
-            title = "私密书架",
-            onBack = onBack,
-            actions = {
-                Text("${list.size} 本", fontSize = 11.sp, color = ink.copy(alpha = 0.45f))
-            }
-        )
-        Spacer(Modifier.height(12.dp))
-        if (list.isEmpty()) {
-            Text("还没有私密书。在书籍详情右上角点锁，就把这本收进来。",
-                fontSize = 12.sp, color = ink.copy(alpha = 0.55f))
         }
-        LazyColumn(Modifier.fillMaxWidth()) {
-            items(list) { b ->
-                Row(
-                    Modifier.fillMaxWidth().padding(vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(
-                        Modifier.weight(1f).clickable(
-                            interactionSource = remember { MutableInteractionSource() }, indication = null
-                        ) {
-                            AppLog.i("lock", "私密书架打开 ${b.id}")
-                            onOpen(b.id)
-                        }
-                    ) {
-                        Text(
-                            cleanTitle(b.title), fontFamily = FontFamily.Serif, fontSize = 15.sp,
-                            color = ink, maxLines = 1, overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            "${b.chapterCount} 章 · ${if (b.kind == "local") "本机" else "电脑"}",
-                            fontSize = 10.sp, color = ink.copy(alpha = 0.45f)
-                        )
-                    }
-                    Text(
-                        "移出",
-                        fontSize = 11.sp, color = ink.copy(alpha = 0.5f),
-                        modifier = Modifier.clickable(
-                            interactionSource = remember { MutableInteractionSource() }, indication = null
-                        ) {
-                            Library.setPrivate(b.id, false)
-                            AppLog.i("lock", "移出私密 ${b.id}")
-                            ver++
-                        }.padding(8.dp)
-                    )
-                }
-                Box(Modifier.fillMaxWidth().height(1.dp).background(ink.copy(alpha = 0.07f)))
-            }
-        }
+        MdTopBar(title = "应用锁", onBack = onBack, backdrop = backdrop)
     }
 }

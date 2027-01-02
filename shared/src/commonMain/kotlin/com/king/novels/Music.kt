@@ -177,26 +177,46 @@ object MusicPlayer {
         val ok = MusicEngine.play(t.uri) { onEnded() }
         playing = ok
         if (!ok) note = "这首放不出来：${t.format.ifBlank { "格式" }} 系统不支持"
+        persist()
         AppLog.i("music", "播放 ${t.title} (${t.format}) ok=$ok")
     }
 
-    /** 冷启动把「正在播放」指到第一首：库里明明有歌，不该再显示「还没有导入音乐」 */
+    /** 记下当前曲目与暂停位置：冷启动后恢复到这首这个点，不重新选歌 */
+    private fun persist() {
+        Prefs.put("musicCurUri", cur?.uri ?: "")
+        Prefs.put("musicCurPos", posMs.toString())
+    }
+
+    /** 冷启动把「正在播放」指到上次那首（静默，不自动出声）；库里没歌才留空 */
     fun prime() {
-        if (index < 0 && MusicLib.tracks.isNotEmpty()) {
+        if (index >= 0 || MusicLib.tracks.isEmpty()) return
+        val savedUri = Prefs.get("musicCurUri", "")
+        val savedPos = Prefs.get("musicCurPos", "0").toLongOrNull() ?: 0L
+        val i = MusicLib.tracks.indexOfFirst { it.uri == savedUri }
+        if (i >= 0) {
+            index = i
+            val dur = MusicLib.tracks[i].durMs
+            posMs = savedPos.coerceIn(0L, dur.coerceAtLeast(0L))
+            durMs = dur
+        } else {
             index = 0
             posMs = 0L
             durMs = MusicLib.tracks[0].durMs
         }
+        playing = false
     }
 
     fun toggle() {
         val c = cur ?: return
         if (playing) {
             MusicEngine.pause(); playing = false
+            persist()
             AppLog.i("music", "暂停 ${c.title}")
         } else {
             if (index < 0) { playAt(0); return }
-            val ok = MusicEngine.resume()
+            // 冷启动后引擎实例已释放：先 resume，不行就按保存的位置重新装载再开播
+            var ok = MusicEngine.resume()
+            if (!ok) ok = MusicEngine.prepare(c.uri, posMs) && MusicEngine.resume()
             playing = ok
             if (!ok) playAt(index)
             AppLog.i("music", "继续 ${c.title} ok=$ok")
@@ -216,6 +236,7 @@ object MusicPlayer {
     fun seekTo(ms: Long) {
         posMs = ms.coerceAtLeast(0L)
         MusicEngine.seek(posMs)
+        persist()
     }
 
     fun onEnded() {
@@ -320,31 +341,28 @@ fun PlayPage(onOpenChapter: (String, Int) -> Unit) {
     val importMusic: () -> Unit = {
         MusicEngine.pick { list ->
             MusicLib.add(list)
-            if (MusicPlayer.index < 0 && list.isNotEmpty()) MusicPlayer.playAt(0)
+            // 导入后不自动开播；当前没在播就静默指到新库第一首，由用户点播放
+            if (MusicPlayer.index < 0) MusicPlayer.prime()
         }
     }
+    val scroll = rememberScrollState()
     Box(Modifier.fillMaxSize()) {
         Column(
             Modifier.fillMaxSize()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = if (isDesktop) 44.dp else 20.dp)
-                .padding(top = if (isDesktop) 30.dp else 6.dp, bottom = if (isDesktop) 24.dp else 116.dp)
+                .verticalScroll(scroll)
+                .padding(horizontal = if (isDesktop) 44.dp else 16.dp)
+                .padding(top = if (isDesktop) 30.dp else 0.dp, bottom = if (isDesktop) 24.dp else 116.dp)
         ) {
-            // 标题行与书架 LibTopRow 同高同距：38dp 行高、垂直居中，三个 Tab 的字才对得齐
-            Row(Modifier.fillMaxWidth().height(38.dp),
-                verticalAlignment = Alignment.CenterVertically) {
-                Text("音乐", fontSize = 27.sp, fontWeight = FontWeight.Normal, color = Jin.ink)
-                Spacer(Modifier.weight(1f))
-                // 导入收进这颗圆钮：和书架右上那颗 ⋮ 同一套做法，点开是同一种窄菜单
+            MdFlexTopBar("音乐", scroll.value.toFloat()) {
                 MoreDot { menu = true }
             }
             Spacer(Modifier.height(14.dp))
 
             // 这一页只管本地音乐：朗读有自己的入口（阅读页迷你条 / 全屏听书），不在这里混着
             MusicCard()
-            Spacer(Modifier.height(22.dp))
+            Spacer(Modifier.height(14.dp))
             PlayListCard()
-            Spacer(Modifier.height(24.dp))
+            Spacer(Modifier.height(14.dp))
             MusicFooter()
         }
         MusicMoreMenu(visible = menu, onDismiss = { menu = false }, onImport = { menu = false; importMusic() })
@@ -417,7 +435,7 @@ private fun MusicFooter() {
 private fun MusicCard() {
     val t = MusicPlayer.cur
     val has = MusicLib.tracks.isNotEmpty()
-    val shape = RoundedCornerShape(24.dp)
+    val shape = RoundedCornerShape(16.dp)
     // 一张压在纸上的「唱片卡」：卡本身是纸色渐变 + 发丝边 + 轻投影，
     // 唱片和曲目信息都收进这张卡里，不再散在页面空白处
     Box(
@@ -474,8 +492,7 @@ private fun MusicCard() {
                 CircleAction(Icons.Outlined.SkipPrevious, 44.dp, false) { MusicPlayer.prev() }
                 Spacer(Modifier.width(26.dp))
                 CircleAction(if (MusicPlayer.playing) Icons.Outlined.Pause else Icons.Filled.PlayArrow, 66.dp, true) {
-                    if (MusicPlayer.index < 0 && MusicLib.tracks.isNotEmpty()) MusicPlayer.playAt(0)
-                    else MusicPlayer.toggle()
+                    MusicPlayer.toggle()
                 }
                 Spacer(Modifier.width(26.dp))
                 CircleAction(Icons.Outlined.SkipNext, 44.dp, false) { MusicPlayer.next() }
@@ -717,7 +734,7 @@ private fun PlayListCard() {
         }
     }
     Spacer(Modifier.height(8.dp))
-    val shape = RoundedCornerShape(18.dp)
+    val shape = RoundedCornerShape(16.dp)
     // 列表也收进一张纸卡：行间发丝分隔线，当前那首左侧一道主题色竖线
     Column(
         Modifier.fillMaxWidth().clip(shape)
@@ -738,7 +755,7 @@ private fun PlayListCard() {
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() }, indication = null
                         ) { if (isCur) MusicPlayer.toggle() else MusicPlayer.playAt(i) }
-                        .padding(horizontal = 12.dp, vertical = 11.dp),
+                        .padding(horizontal = 13.dp, vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Box(

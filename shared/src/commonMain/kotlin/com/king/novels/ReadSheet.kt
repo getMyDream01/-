@@ -36,9 +36,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CropFree
+import androidx.compose.material.icons.outlined.DarkMode
+import androidx.compose.material.icons.outlined.LightMode
 import androidx.compose.material.icons.outlined.RemoveRedEye
 import androidx.compose.material.icons.outlined.Speed
 import androidx.compose.material.icons.outlined.TextFields
+import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
@@ -47,29 +50,28 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import androidx.compose.ui.window.Popup
-import androidx.compose.ui.window.PopupProperties
 import androidx.compose.material.icons.filled.Check
 import kotlin.math.roundToInt
 
@@ -246,8 +248,8 @@ private fun MSwitch(title: String, checked: Boolean, p: MdsPalette, desc: String
                 checkedThumbColor = Color.White,
                 checkedTrackColor = p.accent,
                 uncheckedThumbColor = Color(0xFFC7C2BA),
-                uncheckedTrackColor = p.chip,
-                uncheckedBorderColor = Color.Transparent
+                uncheckedTrackColor = p.track,
+                uncheckedBorderColor = p.ink.copy(alpha = 0.28f)
             )
         )
     }
@@ -289,22 +291,15 @@ private val animModes = listOf("cover", "slide", "flip", "parallax", "scroll", "
  */
 @Composable
 private fun MAnimMenu(p: MdsPalette, current: String, onDismiss: () -> Unit, onPick: (String) -> Unit) {
-    val density = LocalDensity.current
-    Popup(
-        // 贴锚点行上方向上展开：底边对齐父行底部，再留 8dp 缝
-        alignment = Alignment.BottomStart,
-        offset = IntOffset(0, -with(density) { 8.dp.toPx() }.roundToInt()),
+    DropdownMenu(
+        expanded = true,
         onDismissRequest = onDismiss,
-        properties = PopupProperties(focusable = true)
+        offset = DpOffset(0.dp, (-8).dp),
+        shape = RoundedCornerShape(16.dp),
+        containerColor = p.card,
+        shadowElevation = 4.dp,
     ) {
-        Column(
-            Modifier.width(220.dp)
-                .shadow(
-                    7.dp, RoundedCornerShape(16.dp), clip = false,
-                    ambientColor = Color(0x14000000), spotColor = Color(0x14000000)
-                )
-                .clip(RoundedCornerShape(16.dp)).background(p.card)
-        ) {
+        Column(Modifier.width(220.dp)) {
             animModes.forEachIndexed { i, key ->
                 val on = current == key
                 if (i > 0) Box(Modifier.fillMaxWidth().height(1.dp).background(p.chip))
@@ -601,6 +596,8 @@ fun SettingsSheet(settings: ReaderSettings, onDismiss: () -> Unit, onChange: (Re
     var sub by remember { mutableStateOf<String?>(null) }
     var showLog by remember { mutableStateOf(false) }
     val pagerState = rememberPagerState(initialPage = 0, pageCount = { 4 })
+    val pageHeights = remember { mutableStateMapOf<Int, Int>() }
+    val animatedHeight by rememberPagerAnimatedHeight(pagerState, pageHeights)
     LaunchedEffect(pagerState.currentPage) { tab = pagerState.currentPage }
     val scope = rememberCoroutineScope()
     PlatformBackHandler(enabled = sub != null || showLog) {
@@ -662,21 +659,20 @@ fun SettingsSheet(settings: ReaderSettings, onDismiss: () -> Unit, onChange: (Re
                             fontSize = 19.sp, color = p.ink, fontFamily = Jin.serif, fontWeight = FontWeight.Medium
                         )
                     }
-                    Box(
-                        Modifier.size(38.dp).clip(CircleShape).background(p.pillBg)
-                            .clickable { applyAll(settings.copy(theme = if (night) "day" else "night")) },
-                        contentAlignment = Alignment.Center
-                    ) { Text(if (night) "☀" else "☾", fontSize = 15.sp, color = p.ink) }
+                    // 占位，保持标题居中与左侧返回钮对称
+                    Box(Modifier.size(38.dp))
                 }
 
                 Box(Modifier.weight(1f, fill = false)) {
                     when (sub) {
                         null -> HorizontalPager(
                             state = pagerState,
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier.fillMaxWidth().clipToBounds().pagerHeight(animatedHeight)
                         ) { page ->
                             Box(
-                                Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+                                Modifier.fillMaxWidth()
+                                    .onSizeChanged { pageHeights[page] = it.height }
+                                    .verticalScroll(rememberScrollState())
                                     .padding(horizontal = 14.dp)
                             ) {
                                 when (page) {
@@ -688,7 +684,8 @@ fun SettingsSheet(settings: ReaderSettings, onDismiss: () -> Unit, onChange: (Re
                             }
                         }
                         else -> Box(
-                            Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+                            Modifier.fillMaxWidth().heightIn(max = boxH)
+                                .verticalScroll(rememberScrollState())
                                 .padding(horizontal = 14.dp)
                         ) {
                             when (sub) {
@@ -719,6 +716,7 @@ fun SettingsSheet(settings: ReaderSettings, onDismiss: () -> Unit, onChange: (Re
 
 @Composable
 private fun GlobalPage(p: MdsPalette, s: ReaderSettings, onChange: (ReaderSettings) -> Unit, open: (String) -> Unit) {
+    val night = s.theme == "night"
     // 主题（参考项目的「阅读主题」）：一条主题 = 整套阅读设置的一次快照
     val themes = remember(ReadThemes.version) { ReadThemes.list() }
     var askNew by remember { mutableStateOf(false) }
@@ -739,7 +737,7 @@ private fun GlobalPage(p: MdsPalette, s: ReaderSettings, onChange: (ReaderSettin
         }
         MCard(p) {
             Column(Modifier.fillMaxWidth().padding(12.dp)) {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text("背景样式", fontSize = 14.sp, fontWeight = FontWeight.Medium, color = p.ink)
                         val eid = ReadThemes.editingId
@@ -751,6 +749,10 @@ private fun GlobalPage(p: MdsPalette, s: ReaderSettings, onChange: (ReaderSettin
                             )
                         }
                     }
+                    // 白天 / 夜间切换：从面板头部挪到小眼睛左边，同一行右侧
+                    MdsRoundIcon(
+                        if (night) Icons.Outlined.LightMode else Icons.Outlined.DarkMode, p
+                    ) { onChange(s.copy(theme = if (night) "day" else "night")) }
                     MdsRoundIcon(Icons.Outlined.RemoveRedEye, p, selected = s.eyeCare) { onChange(s.copy(eyeCare = !s.eyeCare)) }
                 }
                 Spacer(Modifier.height(10.dp))
@@ -888,8 +890,6 @@ private fun MenuPage(p: MdsPalette, s: ReaderSettings, onChange: (ReaderSettings
     Column(Modifier.fillMaxWidth()) {
         MSectionTitle("翻页控制", p)
         MSwitch("音量键翻页", s.volumeTurn, p) { onChange(s.copy(volumeTurn = it)) }
-        MSwitch("自动翻页", s.autoTurn, p) { onChange(s.copy(autoTurn = it)) }
-        MSlider("翻页间隔", s.autoTurnSec, 2f..20f, "${s.autoTurnSec.roundToInt()}s", p) { onChange(s.copy(autoTurnSec = it)) }
         MSwitch("跟手翻页", s.followFinger, p) { onChange(s.copy(followFinger = it)) }
         MSwitch("上下翻页按钮", s.navButtons, p) { onChange(s.copy(navButtons = it)) }
         MSlider("点击热区", s.hotZone, 0.1f..0.5f, "${(s.hotZone * 100).roundToInt()}%", p, step = 0.02f) {
